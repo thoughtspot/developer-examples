@@ -867,8 +867,11 @@ def emit_update_events(
                 )
         elif kind == "file":
             # Shown as a download card; the bytes are fetched only when it is clicked.
-            for item in file_items(update):
-                send({"type": "file", **item})
+            # Only from a session this conversation created: a card can be downloaded,
+            # and it is saved with the chat, so an untrusted one would stay downloadable.
+            if session_id is not None:
+                for item in file_items(update):
+                    send({"type": "file", **item})
         elif kind in PROGRESS_TYPES or (thinking and kind not in TEXT_TYPES):
             # Reasoning prose arrives in word-sized chunks and flickers as status, so only
             # steps are shown. The model still gets the prose in the tool result.
