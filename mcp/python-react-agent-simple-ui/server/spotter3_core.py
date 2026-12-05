@@ -905,8 +905,11 @@ async def autopoll_session_updates(
         payload = tool_payload(result)
         new = session_updates(payload)
         updates.extend(new)
-        for update in new:
-            shown_files.update(item["file_id"] for item in file_items(update))
+        # Only a session this conversation created can add downloadable files: the
+        # session id being polled comes from the model.
+        if session_id is not None:
+            for update in new:
+                shown_files.update(item["file_id"] for item in file_items(update))
         emit_update_events(new, send, show_work, session_id)
         return new, bool(payload.get("is_done"))
 
@@ -1220,7 +1223,8 @@ async def stream_download(link: str, name: str) -> StreamingResponse:
         upstream = await client.send(client.build_request("GET", link), stream=True)
     except httpx2.HTTPError as exc:
         await client.aclose()
-        print(f"[Files] download link failed: {exc}")
+        # Not the exception text: it can include the link, which is a credential.
+        print(f"[Files] download link failed: {type(exc).__name__}")
         raise HTTPException(status_code=502, detail="Download failed") from exc
     if upstream.status_code != 200:
         status_code = upstream.status_code
