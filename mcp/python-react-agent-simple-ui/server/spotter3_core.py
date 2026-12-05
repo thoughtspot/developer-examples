@@ -744,27 +744,52 @@ def answer_fields(update: dict) -> dict:
 
 
 def file_items(update: dict) -> list[dict]:
-    """The files a `file` update announces, as {file_id, file_name, file_type}.
+    """The files an update announces, as {file_id, file_name, file_type}.
 
-    Digested updates carry one file each; raw updates list them in `files`, where the MCP
-    server adds a `file_id` to each entry. A file without a `file_id` cannot be fetched
-    with `get_file` (the tool is missing on this API version), so it is skipped.
+    Three shapes carry files, each with a `file_id` the MCP server adds for `get_file`:
+    - digested updates: one `file` update per file;
+    - raw Spotter 3 updates: a `file` update listing them in `files`;
+    - raw SpotterX updates: the Agent's own event, untyped, with `file_id` on it.
+
+    A file without a `file_id` cannot be fetched with `get_file` (the tool is missing on
+    this API version), so it is skipped.
     """
-    if update.get("type") != "file":
+    if update.get("type") == "file":
+        files = update.get("files")
+        entries = files if isinstance(files, list) else [update]
+    elif isinstance(update.get("file_id"), str):
+        entries = [update]
+    else:
         return []
-    entries = update.get("files") if isinstance(update.get("files"), list) else [update]
     items = []
     for entry in entries:
-        if not isinstance(entry, dict) or not entry.get("file_id"):
+        if not isinstance(entry, dict) or not isinstance(entry.get("file_id"), str):
             continue
+        name = entry.get("file_name") or entry.get("display_name") or file_id_name(
+            entry["file_id"]
+        )
         items.append(
             {
                 "file_id": entry["file_id"],
-                "file_name": entry.get("file_name") or entry.get("display_name") or "file",
-                "file_type": entry.get("file_type"),
+                "file_name": name or "file",
+                "file_type": entry.get("file_type") or Path(name or "").suffix.lstrip(".")
+                or None,
             }
         )
     return items
+
+
+def file_id_name(file_id: str) -> str | None:
+    """The file name inside a `file_id`, for updates that carry no name of their own.
+
+    The id is opaque to clients in general; this reads it only to label the card. The
+    download name comes from `get_file` either way.
+    """
+    try:
+        name = json.loads(file_id).get("ts_file_id")
+    except (ValueError, TypeError, AttributeError):
+        return None
+    return name if isinstance(name, str) else None
 
 
 def merge_text_chunks(updates: list[dict]) -> list[dict]:
@@ -865,7 +890,7 @@ def emit_update_events(
                         **answer_fields(update),
                     }
                 )
-        elif kind == "file":
+        elif kind == "file" or file_items(update):
             # Shown as a download card; the bytes are fetched only when it is clicked.
             # Only from a session this conversation created: a card can be downloaded,
             # and it is saved with the chat, so an untrusted one would stay downloadable.
