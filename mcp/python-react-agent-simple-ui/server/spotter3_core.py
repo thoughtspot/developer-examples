@@ -1009,24 +1009,33 @@ async def call_tool(
     return await autopoll_session_updates(mcp, arguments, result, send, show_work, conv_id)
 
 
+# Any download link in text, whatever shape the text is in.
+DOWNLOAD_LINK_IN_TEXT = re.compile(r"[^\s\"'<>]*/files/download/[A-Za-z0-9_-]+")
+
+
 def get_file_text_for_model(result: Any) -> str:
     """A `get_file` result as the model sees it, without any download link.
 
     The link downloads the file with no sign-in until it is used, so it must not reach
     the model's context, the server log or saved chat history. The user downloads files
-    from their cards, which fetch a fresh link of their own.
+    from their cards, which fetch a fresh link of their own. Fails closed: a link is
+    scrubbed from the text even when the result isn't the JSON this expects.
     """
     payload = tool_payload(result)
-    if "download_link" not in payload:
-        return result_text(result)
-    kept = {
-        k: v for k, v in payload.items() if k not in ("download_link", "download_link_expires_at")
-    }
-    kept["note"] = (
-        "This app shows each file the Analytics Agent produces as a card with a Download "
-        "button. Tell the user to download it from its card; there is no link to share."
-    )
-    return json.dumps(kept)
+    if "download_link" in payload:
+        kept = {
+            k: v
+            for k, v in payload.items()
+            if k not in ("download_link", "download_link_expires_at")
+        }
+        kept["note"] = (
+            "This app shows each file the Analytics Agent produces as a card with a Download "
+            "button. Tell the user to download it from its card; there is no link to share."
+        )
+        text = json.dumps(kept)
+    else:
+        text = result_text(result)
+    return DOWNLOAD_LINK_IN_TEXT.sub("<download link removed>", text)
 
 
 # ── Agent loop ──────────────────────────────────────────────────────────────────
