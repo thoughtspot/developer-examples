@@ -43,6 +43,7 @@ from dotenv import load_dotenv
 from fastapi import APIRouter, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import Response, StreamingResponse
+from starlette.background import BackgroundTask
 from mcp import Client, MCPError
 from mcp.client.streamable_http import streamable_http_client
 
@@ -96,6 +97,14 @@ MCP_URL = os.getenv(
     "TS_MCP_URL",
     f"https://agent.thoughtspot.app/token/mcp?api-version={MCP_API_VERSION}",
 )
+
+# The origins the UI is served from, the only ones allowed to call the API from a browser.
+# Comma-separated. The default is the Vite dev server (see client/vite.config.js).
+APP_ORIGINS = [
+    origin.strip()
+    for origin in os.getenv("APP_ORIGINS", "http://localhost:8000").split(",")
+    if origin.strip()
+]
 
 # ── ThoughtSpot tokens ──────────────────────────────────────────────────────────
 # Two consumers, two policies:
@@ -986,6 +995,8 @@ async def call_tool(
         return f"Tool call failed: {exc}", True
 
     is_error = bool(getattr(result, "is_error", False))
+    if name == "get_file" and not is_error:
+        return get_file_text_for_model(result), False
     if name == "send_session_message" and not is_error:
         # ThoughtSpot stored one message in this session. Saved chat history uses these
         # to tell which of a session's messages belong to which reply, so they are sent
@@ -996,6 +1007,26 @@ async def call_tool(
     if is_error or name != POLL_TOOL:
         return result_text(result), is_error
     return await autopoll_session_updates(mcp, arguments, result, send, show_work, conv_id)
+
+
+def get_file_text_for_model(result: Any) -> str:
+    """A `get_file` result as the model sees it, without any download link.
+
+    The link downloads the file with no sign-in until it is used, so it must not reach
+    the model's context, the server log or saved chat history. The user downloads files
+    from their cards, which fetch a fresh link of their own.
+    """
+    payload = tool_payload(result)
+    if "download_link" not in payload:
+        return result_text(result)
+    kept = {
+        k: v for k, v in payload.items() if k not in ("download_link", "download_link_expires_at")
+    }
+    kept["note"] = (
+        "This app shows each file the Analytics Agent produces as a card with a Download "
+        "button. Tell the user to download it from its card; there is no link to share."
+    )
+    return json.dumps(kept)
 
 
 # ── Agent loop ──────────────────────────────────────────────────────────────────
@@ -1207,15 +1238,24 @@ def resource_bytes(result: Any) -> tuple[bytes, str] | None:
     return None
 
 
-def attachment_headers(name: str) -> dict[str, str]:
+# The browser's id for one click on Download (see `download_started_cookie`).
+DOWNLOAD_TOKEN = re.compile(r"[A-Za-z0-9]{8,64}")
+
+
+def attachment_headers(name: str, token: str | None = None) -> dict[str, str]:
     safe_name = UNSAFE_FILE_NAME_CHARS.sub("_", name).strip() or "file"
     ascii_name = safe_name.encode("ascii", "replace").decode().replace("?", "_")
-    return {
+    headers = {
         "Content-Disposition": (
             f"attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{quote(safe_name)}"
         ),
         "Cache-Control": "no-store",
     }
+    if token and DOWNLOAD_TOKEN.fullmatch(token):
+        # A download gives the page no signal that it started. This short-lived cookie is
+        # that signal: the card waits for it before showing the button again.
+        headers["Set-Cookie"] = f"file_download_{token}=1; Max-Age=60; Path=/; SameSite=Strict"
+    return headers
 
 
 def is_mcp_download_link(link: Any) -> bool:
@@ -1238,15 +1278,15 @@ def is_mcp_download_link(link: Any) -> bool:
     )
 
 
-async def stream_download(link: str, name: str) -> StreamingResponse:
+async def stream_download(link: str, name: str, token: str | None = None) -> StreamingResponse:
     """Pass a `get_file` download link through to the browser as it arrives.
 
     The link works once and needs no credentials, so it is followed here rather than
     handed to the browser: the browser only ever talks to this app.
     """
-    client = httpx2.AsyncClient(
-        timeout=httpx2.Timeout(30.0, read=None), follow_redirects=False
-    )
+    # A read timeout between chunks, so a stalled download doesn't hold the connection
+    # forever. It bounds the gap between chunks, not the whole download.
+    client = httpx2.AsyncClient(timeout=httpx2.Timeout(30.0, read=60.0), follow_redirects=False)
     try:
         upstream = await client.send(client.build_request("GET", link), stream=True)
     except httpx2.HTTPError as exc:
@@ -1259,7 +1299,7 @@ async def stream_download(link: str, name: str) -> StreamingResponse:
         detail = (await upstream.aread()).decode(errors="replace")[:300]
         await upstream.aclose()
         await client.aclose()
-        print(f"[Files] download link returned {status_code}: {detail}")
+        print(f"[Files] download link returned {status_code}")
         message = (
             "The file has expired. Ask for it again."
             if status_code == 410 and "file has expired" in detail
@@ -1267,24 +1307,31 @@ async def stream_download(link: str, name: str) -> StreamingResponse:
         )
         raise HTTPException(status_code=502, detail=message)
 
+    async def close() -> None:
+        # Safe to call twice: once when the body ends, and again after the response.
+        await upstream.aclose()
+        await client.aclose()
+
     async def body() -> AsyncGenerator[bytes, None]:
         try:
             async for chunk in upstream.aiter_bytes():
                 yield chunk
         finally:
-            await upstream.aclose()
-            await client.aclose()
+            await close()
 
-    headers = attachment_headers(name)
+    headers = attachment_headers(name, token)
     return StreamingResponse(
         body(),
         media_type=upstream.headers.get("content-type", "application/octet-stream"),
         headers=headers,
+        # Also close after the response, in case the browser left before the body started
+        # and the generator above never ran.
+        background=BackgroundTask(close),
     )
 
 
 @router.get("/api/files")
-async def download_file(file_id: str, name: str = "file"):
+async def download_file(file_id: str, name: str = "file", token: str | None = None):
     """Download a file the Analytics Agent produced, through the MCP server's `get_file`.
 
     With `as_file`, the MCP server returns a one-time link that streams the file from
@@ -1297,8 +1344,10 @@ async def download_file(file_id: str, name: str = "file"):
     try:
         async with McpTurn() as mcp:
             result = await mcp.call_tool("get_file", {"file_id": file_id, "as_file": True})
-    except MCPError as exc:
-        raise HTTPException(status_code=502, detail=f"get_file failed: {exc}") from exc
+    except Exception as exc:
+        # The type only: the error text is the MCP server's and is not meant for the browser.
+        print(f"[Files] get_file failed: {type(exc).__name__}")
+        raise HTTPException(status_code=502, detail="Download failed. Try again.") from exc
     if getattr(result, "is_error", False):
         # get_file's own message is written for people (expired, too large, no access).
         raise HTTPException(status_code=502, detail=result_text(result)[:300])
@@ -1308,13 +1357,13 @@ async def download_file(file_id: str, name: str = "file"):
     if link:
         if not is_mcp_download_link(link):
             raise HTTPException(status_code=502, detail="get_file returned an unexpected link")
-        return await stream_download(link, payload.get("file_name") or name)
+        return await stream_download(link, payload.get("file_name") or name, token)
 
     found = resource_bytes(result)
     if not found:
         raise HTTPException(status_code=502, detail="get_file returned no file")
     data, mime_type = found
-    return Response(content=data, media_type=mime_type, headers=attachment_headers(name))
+    return Response(content=data, media_type=mime_type, headers=attachment_headers(name, token))
 
 
 @asynccontextmanager
@@ -1329,9 +1378,12 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
 
 def create_app(title: str = "ThoughtSpot Agent") -> FastAPI:
     app = FastAPI(title=title, lifespan=lifespan)
+    # Only the app's own UI may call the API from a browser. The Vite dev server proxies
+    # `/api`, so its calls are same-origin anyway; this stops any other site the user has
+    # open from reading chats, tokens or files.
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=["*"],
+        allow_origins=APP_ORIGINS,
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],

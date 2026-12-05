@@ -473,13 +473,40 @@ function FileCard({ file }: { file: FileItem }) {
   const [state, setState] = useState<"idle" | "loading" | "error">("idle");
   const [error, setError] = useState("");
 
+  // The click in progress, so a frame from an earlier click can't change the card.
+  const attempt = useRef<string | null>(null);
+
   const download = () => {
+    const token = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) =>
+      b.toString(16).padStart(2, "0"),
+    ).join("");
+    const cookie = `file_download_${token}`;
+    attempt.current = token;
     setState("loading");
     setError("");
-    const query = new URLSearchParams({ file_id: file.file_id, name: file.file_name });
+
+    const query = new URLSearchParams({ file_id: file.file_id, name: file.file_name, token });
     const frame = document.createElement("iframe");
     frame.hidden = true;
+    let watch: ReturnType<typeof setInterval> | undefined;
+    const finish = (next: "idle" | "error", message = "") => {
+      clearInterval(watch);
+      document.cookie = `${cookie}=; Max-Age=0; Path=/`;
+      if (attempt.current !== token) return;
+      attempt.current = null;
+      setError(message);
+      setState(next);
+    };
+    // A failed download loads an error page into the frame; a started one doesn't load
+    // anything, so the server sets a cookie with the response to say it started.
+    const startedCookie = () =>
+      document.cookie.split("; ").some((c) => c.startsWith(`${cookie}=`));
     frame.onload = () => {
+      // Some browsers fire `load` for a download too: the cookie says it worked.
+      if (startedCookie()) {
+        finish("idle");
+        return;
+      }
       const text = frame.contentDocument?.body?.innerText || "";
       let message = text;
       try {
@@ -487,15 +514,21 @@ function FileCard({ file }: { file: FileItem }) {
       } catch {
         // Not JSON: show the text as it is.
       }
-      setError(message || "Download failed");
-      setState("error");
+      finish("error", message || "Download failed");
       frame.remove();
     };
+    const started = Date.now();
+    watch = setInterval(() => {
+      if (startedCookie()) {
+        finish("idle");
+      } else if (Date.now() - started > 2 * 60 * 1000) {
+        finish("error", "The download did not start. Try again.");
+        frame.remove();
+      }
+    }, 250);
     frame.src = `${FILES_URL}?${query}`;
     document.body.appendChild(frame);
-    // A started download gives no signal, so stop showing progress after a moment and
-    // tidy up the frame once the download has had time to finish.
-    setTimeout(() => setState((s) => (s === "loading" ? "idle" : s)), 3000);
+    // Tidy up the frame once the download has had time to finish.
     setTimeout(() => frame.remove(), 10 * 60 * 1000);
   };
 

@@ -366,6 +366,34 @@ def db_get_session_ids(conv_id: str) -> tuple[str | None, set[str]]:
     return current, sessions
 
 
+def file_ids(files_json: str | None) -> set[str]:
+    """The file ids in a turn's stored download cards."""
+    try:
+        items = json.loads(files_json or "[]")
+    except ValueError:
+        return set()
+    return {
+        item["file_id"]
+        for item in items if isinstance(item, dict) and isinstance(item.get("file_id"), str)
+    }
+
+
+def db_stored_file_ids(conv_id: str | None = None) -> set[str]:
+    """Every file id a stored chat showed as a card: one chat's, or all of them."""
+    query = "SELECT files FROM turns WHERE files != '[]'"
+    params: tuple = ()
+    if conv_id is not None:
+        query += " AND conversation_id = ?"
+        params = (conv_id,)
+    with db() as conn:
+        return set().union(*(file_ids(row["files"]) for row in conn.execute(query, params)))
+
+
+# Cards in stored chats stay downloadable across a restart, even in a chat that is still
+# open in the browser and is never reloaded.
+shown_files.update(db_stored_file_ids())
+
+
 def db_delete_conversation(conv_id: str) -> bool:
     with db() as conn:
         return conn.execute("DELETE FROM conversations WHERE id = ?", (conv_id,)).rowcount > 0
@@ -844,7 +872,11 @@ async def rename_conversation(conv_id: str, request: RenameRequest):
 
 @app.delete("/api/conversations/{conv_id}")
 async def delete_conversation(conv_id: str):
+    stored_files = await asyncio.to_thread(db_stored_file_ids, conv_id)
     if not await asyncio.to_thread(db_delete_conversation, conv_id):
         raise HTTPException(status_code=404, detail="Conversation not found")
     forget_conversation(conv_id)
+    # A deleted chat's files can no longer be downloaded. No other chat shows them: a
+    # file belongs to the analytical session that made it, and each chat has its own.
+    shown_files.difference_update(stored_files)
     return {"status": "deleted"}
