@@ -25,6 +25,7 @@ MCP server: https://github.com/thoughtspot/mcp-server
 """
 
 import asyncio
+import base64
 import json
 import os
 import re
@@ -34,13 +35,14 @@ from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
 from contextlib import AsyncExitStack, asynccontextmanager
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 import anthropic
 import httpx2
 from dotenv import load_dotenv
 from fastapi import APIRouter, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse
+from fastapi.responses import Response, StreamingResponse
 from mcp import Client, MCPError
 from mcp.client.streamable_http import streamable_http_client
 
@@ -554,6 +556,9 @@ Presenting answers:
   that restates the chart.
 - Refer to an answer by its title, and add the insight the chart does not show on its own -
   the trend, the outlier, the "so what".
+- Every `file` update is ALREADY shown in the UI as a card with a download button. Name the
+  file and say it is ready to download below. Do not paste its link, and do not call
+  `get_file` to download it; call `get_file` only to read the file's contents.
 
 Style: short markdown. Lead with the answer, then at most three bullets. No preamble."""
 
@@ -731,6 +736,30 @@ def answer_fields(update: dict) -> dict:
     }
 
 
+def file_items(update: dict) -> list[dict]:
+    """The files a `file` update announces, as {file_id, file_name, file_type}.
+
+    Digested updates carry one file each; raw updates list them in `files`, where the MCP
+    server adds a `file_id` to each entry. A file without a `file_id` cannot be fetched
+    with `get_file` (the tool is missing on this API version), so it is skipped.
+    """
+    if update.get("type") != "file":
+        return []
+    entries = update.get("files") if isinstance(update.get("files"), list) else [update]
+    items = []
+    for entry in entries:
+        if not isinstance(entry, dict) or not entry.get("file_id"):
+            continue
+        items.append(
+            {
+                "file_id": entry["file_id"],
+                "file_name": entry.get("file_name") or entry.get("display_name") or "file",
+                "file_type": entry.get("file_type"),
+            }
+        )
+    return items
+
+
 def merge_text_chunks(updates: list[dict]) -> list[dict]:
     """Collapse runs of chunked prose updates into one `text` update.
 
@@ -829,6 +858,10 @@ def emit_update_events(
                         **answer_fields(update),
                     }
                 )
+        elif kind == "file":
+            # Shown as a download card; the bytes are fetched only when it is clicked.
+            for item in file_items(update):
+                send({"type": "file", **item})
         elif kind in PROGRESS_TYPES or (thinking and kind not in TEXT_TYPES):
             # Reasoning prose arrives in word-sized chunks and flickers as status, so only
             # steps are shown. The model still gets the prose in the tool result.
@@ -1107,6 +1140,118 @@ async def list_mcp_tools():
         "url": MCP_URL,
         "tools": [{"name": t.name, "description": t.description} for t in listing.tools],
     }
+
+
+# A file name safe to put in a Content-Disposition header.
+UNSAFE_FILE_NAME_CHARS = re.compile(r'[\x00-\x1f"\\/]')
+# Only links on the MCP server itself are followed: the link comes from a tool result.
+DOWNLOAD_PATH_PREFIX = "/files/download/"
+
+
+def resource_bytes(result: Any) -> tuple[bytes, str] | None:
+    """The file in a `get_file` result that returned it inline, and its MIME type."""
+    for item in result.content or []:
+        resource = getattr(item, "resource", None)
+        if resource is None:
+            continue
+        mime_type = (
+            getattr(resource, "mime_type", None)
+            or getattr(resource, "mimeType", None)
+            or "application/octet-stream"
+        )
+        if getattr(resource, "blob", None):
+            return base64.b64decode(resource.blob), mime_type
+        if getattr(resource, "text", None) is not None:
+            return resource.text.encode(), mime_type
+    return None
+
+
+def attachment_headers(name: str) -> dict[str, str]:
+    safe_name = UNSAFE_FILE_NAME_CHARS.sub("_", name).strip() or "file"
+    ascii_name = safe_name.encode("ascii", "replace").decode().replace("?", "_")
+    return {
+        "Content-Disposition": (
+            f"attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{quote(safe_name)}"
+        ),
+        "Cache-Control": "no-store",
+    }
+
+
+def is_mcp_download_link(link: Any) -> bool:
+    if not isinstance(link, str):
+        return False
+    mcp, target = httpx2.URL(MCP_URL), httpx2.URL(link)
+    return (
+        target.scheme == mcp.scheme
+        and target.host == mcp.host
+        and target.port == mcp.port
+        and target.path.startswith(DOWNLOAD_PATH_PREFIX)
+    )
+
+
+async def stream_download(link: str, name: str) -> StreamingResponse:
+    """Pass a `get_file` download link through to the browser as it arrives.
+
+    The link works once and needs no credentials, so it is followed here rather than
+    handed to the browser: the browser only ever talks to this app.
+    """
+    client = httpx2.AsyncClient(timeout=httpx2.Timeout(30.0, read=None))
+    try:
+        upstream = await client.send(client.build_request("GET", link), stream=True)
+    except httpx2.HTTPError as exc:
+        await client.aclose()
+        raise HTTPException(status_code=502, detail=f"Download failed: {exc}") from exc
+    if upstream.status_code != 200:
+        detail = (await upstream.aread()).decode(errors="replace")[:300]
+        await upstream.aclose()
+        await client.aclose()
+        raise HTTPException(status_code=502, detail=detail or "Download failed")
+
+    async def body() -> AsyncGenerator[bytes, None]:
+        try:
+            async for chunk in upstream.aiter_bytes():
+                yield chunk
+        finally:
+            await upstream.aclose()
+            await client.aclose()
+
+    headers = attachment_headers(name)
+    return StreamingResponse(
+        body(),
+        media_type=upstream.headers.get("content-type", "application/octet-stream"),
+        headers=headers,
+    )
+
+
+@router.get("/api/files")
+async def download_file(file_id: str, name: str = "file"):
+    """Download a file the Analytics Agent produced, through the MCP server's `get_file`.
+
+    With `as_file`, the MCP server returns a one-time link that streams the file from
+    ThoughtSpot, so a file of any size downloads without being held in memory here or
+    there. Servers without download links return the file inline instead. Either way the
+    MCP server checks the file belongs to a conversation this user can read.
+    """
+    try:
+        async with McpTurn() as mcp:
+            result = await mcp.call_tool("get_file", {"file_id": file_id, "as_file": True})
+    except MCPError as exc:
+        raise HTTPException(status_code=502, detail=f"get_file failed: {exc}") from exc
+    if getattr(result, "is_error", False):
+        raise HTTPException(status_code=502, detail=result_text(result))
+
+    payload = tool_payload(result)
+    link = payload.get("download_link")
+    if link:
+        if not is_mcp_download_link(link):
+            raise HTTPException(status_code=502, detail="get_file returned an unexpected link")
+        return await stream_download(link, payload.get("file_name") or name)
+
+    found = resource_bytes(result)
+    if not found:
+        raise HTTPException(status_code=502, detail="get_file returned no file")
+    data, mime_type = found
+    return Response(content=data, media_type=mime_type, headers=attachment_headers(name))
 
 
 @asynccontextmanager

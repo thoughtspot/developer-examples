@@ -63,12 +63,20 @@ interface WorkStep {
   frame_params?: FrameParams | null;
 }
 
+/** A file the Analytics Agent produced, such as a CSV export. Fetched only on click. */
+interface FileItem {
+  file_id: string;
+  file_name: string;
+  file_type?: string | null;
+}
+
 type Role = "user" | "assistant";
 
 interface Message {
   role: Role;
   content: string;
   answers?: Answer[];
+  files?: FileItem[];
   work?: WorkStep[];
   /** Stored turns only: ThoughtSpot's id for each Show work query, in order. */
   workAnswerIds?: string[];
@@ -89,6 +97,7 @@ interface ConversationDetail {
     role: Role;
     content: string;
     answers?: Answer[];
+    files?: FileItem[];
     work?: WorkStep[];
     work_answer_ids?: string[];
     analytical_session_id?: string | null;
@@ -101,6 +110,7 @@ type StreamEvent =
   | { type: "status"; message: string }
   | ({ type: "answer" } & Answer)
   | ({ type: "work" } & WorkStep)
+  | ({ type: "file" } & FileItem)
   | { type: "done"; response_id: string }
   | { type: "error"; message: string };
 
@@ -110,6 +120,7 @@ const errorMessage = (error: unknown) =>
 const API_URL = "/api/chat";
 const HISTORY_URL = "/api/conversations";
 const TOKEN_URL = "/api/ts-token";
+const FILES_URL = "/api/files";
 
 // The embed renders inside ThoughtSpot's own iframe, so our CSS cannot reach it - it
 // only follows the `--ts-var-*` variables handed to the SDK. Keep these in step with
@@ -449,6 +460,80 @@ function WorkQueries({
   );
 }
 
+/**
+ * A download card for one file, like Spotter's. Clicking it asks the server for the
+ * file, which gets a one-time link from the MCP server's `get_file` (`as_file`) and
+ * streams the file through, so the saved file is the Agent's own, at any size.
+ *
+ * The download runs in a hidden iframe, so the browser writes it straight to disk instead
+ * of this page holding it in memory. A download never loads the iframe; an error page
+ * does, and its text is shown on the card.
+ */
+function FileCard({ file }: { file: FileItem }) {
+  const [state, setState] = useState<"idle" | "loading" | "error">("idle");
+  const [error, setError] = useState("");
+
+  const download = () => {
+    setState("loading");
+    setError("");
+    const query = new URLSearchParams({ file_id: file.file_id, name: file.file_name });
+    const frame = document.createElement("iframe");
+    frame.hidden = true;
+    frame.onload = () => {
+      const text = frame.contentDocument?.body?.innerText || "";
+      let message = text;
+      try {
+        message = JSON.parse(text).detail || text;
+      } catch {
+        // Not JSON: show the text as it is.
+      }
+      setError(message || "Download failed");
+      setState("error");
+      frame.remove();
+    };
+    frame.src = `${FILES_URL}?${query}`;
+    document.body.appendChild(frame);
+    // A started download gives no signal, so stop showing progress after a moment and
+    // tidy up the frame once the download has had time to finish.
+    setTimeout(() => setState((s) => (s === "loading" ? "idle" : s)), 3000);
+    setTimeout(() => frame.remove(), 10 * 60 * 1000);
+  };
+
+  return (
+    <div className="file-card">
+      <div className="file-card-row">
+        <span className="file-card-name" title={file.file_name}>
+          {file.file_name}
+        </span>
+        <button
+          type="button"
+          className="file-card-download"
+          onClick={download}
+          disabled={state === "loading"}
+          aria-label={`Download ${file.file_name}`}
+          title="Download"
+        >
+          {state === "loading" ? (
+            <span className="file-card-spinner" />
+          ) : (
+            <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
+              <path
+                d="M12 4v11m0 0-4.5-4.5M12 15l4.5-4.5M5 20h14"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </svg>
+          )}
+        </button>
+      </div>
+      {state === "error" && <p className="file-card-error">{error}</p>}
+    </div>
+  );
+}
+
 function ShowWork({
   work,
   finished,
@@ -700,6 +785,7 @@ function App() {
             role: turn.role,
             content: turn.content,
             answers: turn.answers || [],
+            files: turn.files || [],
             work: turn.work || [],
             workAnswerIds: turn.work_answer_ids || [],
             sessionId: turn.analytical_session_id || null,
@@ -765,7 +851,7 @@ function App() {
     setMessages((prev) => [
       ...prev,
       { role: "user", content: userMessage },
-      { role: "assistant", content: "", answers: [], work: [] },
+      { role: "assistant", content: "", answers: [], files: [], work: [] },
     ]);
 
     try {
@@ -837,6 +923,17 @@ function App() {
                 });
                 break;
               }
+              case "file":
+                setMessages((prev) => {
+                  const updated = [...prev];
+                  const last = updated[updated.length - 1];
+                  const files = last.files || [];
+                  if (files.some((f) => f.file_id === data.file_id)) return prev;
+                  const { type: _type, ...file } = data;
+                  updated[updated.length - 1] = { ...last, files: [...files, file] };
+                  return updated;
+                });
+                break;
               case "work":
                 setMessages((prev) => {
                   const updated = [...prev];
@@ -862,6 +959,7 @@ function App() {
                     role: "assistant",
                     content: `Error: ${data.message}`,
                     answers: last.answers || [],
+                    files: last.files || [],
                     work: last.work || [],
                     isError: true,
                   };
@@ -1043,10 +1141,14 @@ function App() {
                           </ReactMarkdown>
                         ) : (
                           !(msg.answers || []).length &&
+                          !(msg.files || []).length &&
                           !(msg.work || []).length && (
                             <span className="typing-cursor" />
                           )
                         )}
+                        {(msg.files || []).map((file) => (
+                          <FileCard key={file.file_id} file={file} />
+                        ))}
                       </>
                     )}
                   </div>
