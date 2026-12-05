@@ -38,6 +38,7 @@ from spotter3_core import (
     valid_session_id,
     run_turn,
     server_token,
+    shown_files,
     sse_response,
 )
 
@@ -780,6 +781,13 @@ async def get_conversation(conv_id: str):
     conversation = await asyncio.to_thread(db_get_conversation, conv_id)
     if not conversation:
         raise HTTPException(status_code=404, detail="Conversation not found")
+    # The reopened chat shows these files' cards again, so they may be downloaded.
+    for turn in conversation["turns"]:
+        shown_files.update(
+            item["file_id"]
+            for item in turn.get("files") or []
+            if isinstance(item, dict) and item.get("file_id")
+        )
 
     # Each session the chat's replies or charts came from, read once and in parallel.
     session_ids: dict[str, None] = {}

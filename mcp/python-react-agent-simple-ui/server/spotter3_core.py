@@ -584,6 +584,13 @@ analytical_sessions: dict[str, str] = {}
 # the model, so a prompt could steer it at any id. Seeded from storage on reload.
 conversation_sessions: dict[str, set[str]] = {}
 
+# Every file_id this app has shown the user as a download card. `/api/files` serves only
+# these: the id in its query string comes from the browser, and without this check the
+# route would fetch any file this app's ThoughtSpot user can read. Seeded from storage
+# when a chat is reopened. This example has one user; an app with several would key
+# this by user as well.
+shown_files: set[str] = set()
+
 # ThoughtSpot analytical session ids are short URL-safe tokens (e.g. "zKyqJc-l9FZb").
 SESSION_ID_PATTERN = re.compile(r"[A-Za-z0-9_-]{1,128}")
 
@@ -898,6 +905,8 @@ async def autopoll_session_updates(
         payload = tool_payload(result)
         new = session_updates(payload)
         updates.extend(new)
+        for update in new:
+            shown_files.update(item["file_id"] for item in file_items(update))
         emit_update_events(new, send, show_work, session_id)
         return new, bool(payload.get("is_done"))
 
@@ -1146,6 +1155,7 @@ async def list_mcp_tools():
 UNSAFE_FILE_NAME_CHARS = re.compile(r'[\x00-\x1f"\\/]')
 # Only links on the MCP server itself are followed: the link comes from a tool result.
 DOWNLOAD_PATH_PREFIX = "/files/download/"
+DOWNLOAD_GRANT_ID = re.compile(r"[A-Za-z0-9_-]{43}")
 
 
 def resource_bytes(result: Any) -> tuple[bytes, str] | None:
@@ -1180,12 +1190,20 @@ def attachment_headers(name: str) -> dict[str, str]:
 def is_mcp_download_link(link: Any) -> bool:
     if not isinstance(link, str):
         return False
-    mcp, target = httpx2.URL(MCP_URL), httpx2.URL(link)
+    try:
+        mcp, target = httpx2.URL(MCP_URL), httpx2.URL(link)
+    except (httpx2.InvalidURL, ValueError):
+        return False
+    # The grant id is the only path segment after the prefix: URL-safe base64.
+    grant_id = target.path[len(DOWNLOAD_PATH_PREFIX) :]
     return (
         target.scheme == mcp.scheme
         and target.host == mcp.host
         and target.port == mcp.port
+        and not target.userinfo
+        and not target.query
         and target.path.startswith(DOWNLOAD_PATH_PREFIX)
+        and DOWNLOAD_GRANT_ID.fullmatch(grant_id) is not None
     )
 
 
@@ -1195,17 +1213,27 @@ async def stream_download(link: str, name: str) -> StreamingResponse:
     The link works once and needs no credentials, so it is followed here rather than
     handed to the browser: the browser only ever talks to this app.
     """
-    client = httpx2.AsyncClient(timeout=httpx2.Timeout(30.0, read=None))
+    client = httpx2.AsyncClient(
+        timeout=httpx2.Timeout(30.0, read=None), follow_redirects=False
+    )
     try:
         upstream = await client.send(client.build_request("GET", link), stream=True)
     except httpx2.HTTPError as exc:
         await client.aclose()
-        raise HTTPException(status_code=502, detail=f"Download failed: {exc}") from exc
+        print(f"[Files] download link failed: {exc}")
+        raise HTTPException(status_code=502, detail="Download failed") from exc
     if upstream.status_code != 200:
+        status_code = upstream.status_code
         detail = (await upstream.aread()).decode(errors="replace")[:300]
         await upstream.aclose()
         await client.aclose()
-        raise HTTPException(status_code=502, detail=detail or "Download failed")
+        print(f"[Files] download link returned {status_code}: {detail}")
+        message = (
+            "The file has expired. Ask for it again."
+            if status_code == 410 and "file has expired" in detail
+            else "Download failed. Try again."
+        )
+        raise HTTPException(status_code=502, detail=message)
 
     async def body() -> AsyncGenerator[bytes, None]:
         try:
@@ -1232,13 +1260,16 @@ async def download_file(file_id: str, name: str = "file"):
     there. Servers without download links return the file inline instead. Either way the
     MCP server checks the file belongs to a conversation this user can read.
     """
+    if file_id not in shown_files:
+        raise HTTPException(status_code=404, detail="Unknown file")
     try:
         async with McpTurn() as mcp:
             result = await mcp.call_tool("get_file", {"file_id": file_id, "as_file": True})
     except MCPError as exc:
         raise HTTPException(status_code=502, detail=f"get_file failed: {exc}") from exc
     if getattr(result, "is_error", False):
-        raise HTTPException(status_code=502, detail=result_text(result))
+        # get_file's own message is written for people (expired, too large, no access).
+        raise HTTPException(status_code=502, detail=result_text(result)[:300])
 
     payload = tool_payload(result)
     link = payload.get("download_link")
