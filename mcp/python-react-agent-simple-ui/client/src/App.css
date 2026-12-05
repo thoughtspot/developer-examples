@@ -689,21 +689,6 @@ body {
   border: none;
 }
 
-.work-chart-note {
-  margin-top: 8px;
-  font-size: 13px;
-  color: var(--text-secondary);
-}
-
-.work-retry {
-  border: none;
-  background: none;
-  padding: 0;
-  font: inherit;
-  color: var(--primary);
-  cursor: pointer;
-}
-
 /* ---- Chat history sidebar ---- */
 
 .shell {
