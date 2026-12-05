@@ -25,6 +25,7 @@ MCP server: https://github.com/thoughtspot/mcp-server
 """
 
 import asyncio
+import base64
 import json
 import os
 import re
@@ -34,13 +35,15 @@ from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
 from contextlib import AsyncExitStack, asynccontextmanager
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 import anthropic
 import httpx2
 from dotenv import load_dotenv
 from fastapi import APIRouter, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse
+from fastapi.responses import Response, StreamingResponse
+from starlette.background import BackgroundTask
 from mcp import Client, MCPError
 from mcp.client.streamable_http import streamable_http_client
 
@@ -94,6 +97,14 @@ MCP_URL = os.getenv(
     "TS_MCP_URL",
     f"https://agent.thoughtspot.app/token/mcp?api-version={MCP_API_VERSION}",
 )
+
+# The origins the UI is served from, the only ones allowed to call the API from a browser.
+# Comma-separated. The default is the Vite dev server (see client/vite.config.js).
+APP_ORIGINS = [
+    origin.strip()
+    for origin in os.getenv("APP_ORIGINS", "http://localhost:8000").split(",")
+    if origin.strip()
+]
 
 # ── ThoughtSpot tokens ──────────────────────────────────────────────────────────
 # Two consumers, two policies:
@@ -554,6 +565,9 @@ Presenting answers:
   that restates the chart.
 - Refer to an answer by its title, and add the insight the chart does not show on its own -
   the trend, the outlier, the "so what".
+- Every `file` update is ALREADY shown in the UI as a card with a download button. Name the
+  file and say it is ready to download below. Do not paste its link, and do not call
+  `get_file` to download it; call `get_file` only to read the file's contents.
 
 Style: short markdown. Lead with the answer, then at most three bullets. No preamble."""
 
@@ -578,6 +592,13 @@ analytical_sessions: dict[str, str] = {}
 # these are trusted as a chart's session: the session id in a poll's arguments comes from
 # the model, so a prompt could steer it at any id. Seeded from storage on reload.
 conversation_sessions: dict[str, set[str]] = {}
+
+# Every file_id this app has shown the user as a download card. `/api/files` serves only
+# these: the id in its query string comes from the browser, and without this check the
+# route would fetch any file this app's ThoughtSpot user can read. Seeded from storage
+# when a chat is reopened. This example has one user; an app with several would key
+# this by user as well.
+shown_files: set[str] = set()
 
 # ThoughtSpot analytical session ids are short URL-safe tokens (e.g. "zKyqJc-l9FZb").
 SESSION_ID_PATTERN = re.compile(r"[A-Za-z0-9_-]{1,128}")
@@ -731,6 +752,55 @@ def answer_fields(update: dict) -> dict:
     }
 
 
+def file_items(update: dict) -> list[dict]:
+    """The files an update announces, as {file_id, file_name, file_type}.
+
+    Three shapes carry files, each with a `file_id` the MCP server adds for `get_file`:
+    - digested updates: one `file` update per file;
+    - raw Spotter 3 updates: a `file` update listing them in `files`;
+    - raw SpotterX updates: the Agent's own event, untyped, with `file_id` on it.
+
+    A file without a `file_id` cannot be fetched with `get_file` (the tool is missing on
+    this API version), so it is skipped.
+    """
+    if update.get("type") == "file":
+        files = update.get("files")
+        entries = files if isinstance(files, list) else [update]
+    elif isinstance(update.get("file_id"), str):
+        entries = [update]
+    else:
+        return []
+    items = []
+    for entry in entries:
+        if not isinstance(entry, dict) or not isinstance(entry.get("file_id"), str):
+            continue
+        name = entry.get("file_name") or entry.get("display_name") or file_id_name(
+            entry["file_id"]
+        )
+        items.append(
+            {
+                "file_id": entry["file_id"],
+                "file_name": name or "file",
+                "file_type": entry.get("file_type") or Path(name or "").suffix.lstrip(".")
+                or None,
+            }
+        )
+    return items
+
+
+def file_id_name(file_id: str) -> str | None:
+    """The file name inside a `file_id`, for updates that carry no name of their own.
+
+    The id is opaque to clients in general; this reads it only to label the card. The
+    download name comes from `get_file` either way.
+    """
+    try:
+        name = json.loads(file_id).get("ts_file_id")
+    except (ValueError, TypeError, AttributeError):
+        return None
+    return name if isinstance(name, str) else None
+
+
 def merge_text_chunks(updates: list[dict]) -> list[dict]:
     """Collapse runs of chunked prose updates into one `text` update.
 
@@ -829,6 +899,13 @@ def emit_update_events(
                         **answer_fields(update),
                     }
                 )
+        elif kind == "file" or file_items(update):
+            # Shown as a download card; the bytes are fetched only when it is clicked.
+            # Only from a session this conversation created: a card can be downloaded,
+            # and it is saved with the chat, so an untrusted one would stay downloadable.
+            if session_id is not None:
+                for item in file_items(update):
+                    send({"type": "file", **item})
         elif kind in PROGRESS_TYPES or (thinking and kind not in TEXT_TYPES):
             # Reasoning prose arrives in word-sized chunks and flickers as status, so only
             # steps are shown. The model still gets the prose in the tool result.
@@ -865,6 +942,11 @@ async def autopoll_session_updates(
         payload = tool_payload(result)
         new = session_updates(payload)
         updates.extend(new)
+        # Only a session this conversation created can add downloadable files: the
+        # session id being polled comes from the model.
+        if session_id is not None:
+            for update in new:
+                shown_files.update(item["file_id"] for item in file_items(update))
         emit_update_events(new, send, show_work, session_id)
         return new, bool(payload.get("is_done"))
 
@@ -913,6 +995,8 @@ async def call_tool(
         return f"Tool call failed: {exc}", True
 
     is_error = bool(getattr(result, "is_error", False))
+    if name == "get_file" and not is_error:
+        return get_file_text_for_model(result), False
     if name == "send_session_message" and not is_error:
         # ThoughtSpot stored one message in this session. Saved chat history uses these
         # to tell which of a session's messages belong to which reply, so they are sent
@@ -923,6 +1007,35 @@ async def call_tool(
     if is_error or name != POLL_TOOL:
         return result_text(result), is_error
     return await autopoll_session_updates(mcp, arguments, result, send, show_work, conv_id)
+
+
+# Any download link in text, whatever shape the text is in.
+DOWNLOAD_LINK_IN_TEXT = re.compile(r"[^\s\"'<>]*/files/download/[A-Za-z0-9_-]+")
+
+
+def get_file_text_for_model(result: Any) -> str:
+    """A `get_file` result as the model sees it, without any download link.
+
+    The link downloads the file with no sign-in until it is used, so it must not reach
+    the model's context, the server log or saved chat history. The user downloads files
+    from their cards, which fetch a fresh link of their own. Fails closed: a link is
+    scrubbed from the text even when the result isn't the JSON this expects.
+    """
+    payload = tool_payload(result)
+    if "download_link" in payload:
+        kept = {
+            k: v
+            for k, v in payload.items()
+            if k not in ("download_link", "download_link_expires_at")
+        }
+        kept["note"] = (
+            "This app shows each file the Analytics Agent produces as a card with a Download "
+            "button. Tell the user to download it from its card; there is no link to share."
+        )
+        text = json.dumps(kept)
+    else:
+        text = result_text(result)
+    return DOWNLOAD_LINK_IN_TEXT.sub("<download link removed>", text)
 
 
 # ── Agent loop ──────────────────────────────────────────────────────────────────
@@ -1109,6 +1222,159 @@ async def list_mcp_tools():
     }
 
 
+# A file name safe to put in a Content-Disposition header.
+UNSAFE_FILE_NAME_CHARS = re.compile(r'[\x00-\x1f"\\/]')
+# Only links on the MCP server itself are followed: the link comes from a tool result.
+DOWNLOAD_PATH_PREFIX = "/files/download/"
+DOWNLOAD_GRANT_ID = re.compile(r"[A-Za-z0-9_-]{43}")
+
+
+def resource_bytes(result: Any) -> tuple[bytes, str] | None:
+    """The file in a `get_file` result that returned it inline, and its MIME type."""
+    for item in result.content or []:
+        resource = getattr(item, "resource", None)
+        if resource is None:
+            continue
+        mime_type = (
+            getattr(resource, "mime_type", None)
+            or getattr(resource, "mimeType", None)
+            or "application/octet-stream"
+        )
+        if getattr(resource, "blob", None):
+            return base64.b64decode(resource.blob), mime_type
+        if getattr(resource, "text", None) is not None:
+            return resource.text.encode(), mime_type
+    return None
+
+
+# The browser's id for one click on Download (see `download_started_cookie`).
+DOWNLOAD_TOKEN = re.compile(r"[A-Za-z0-9]{8,64}")
+
+
+def attachment_headers(name: str, token: str | None = None) -> dict[str, str]:
+    safe_name = UNSAFE_FILE_NAME_CHARS.sub("_", name).strip() or "file"
+    ascii_name = safe_name.encode("ascii", "replace").decode().replace("?", "_")
+    headers = {
+        "Content-Disposition": (
+            f"attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{quote(safe_name)}"
+        ),
+        "Cache-Control": "no-store",
+    }
+    if token and DOWNLOAD_TOKEN.fullmatch(token):
+        # A download gives the page no signal that it started. This short-lived cookie is
+        # that signal: the card waits for it before showing the button again.
+        headers["Set-Cookie"] = f"file_download_{token}=1; Max-Age=60; Path=/; SameSite=Strict"
+    return headers
+
+
+def is_mcp_download_link(link: Any) -> bool:
+    if not isinstance(link, str):
+        return False
+    try:
+        mcp, target = httpx2.URL(MCP_URL), httpx2.URL(link)
+    except (httpx2.InvalidURL, ValueError):
+        return False
+    # The grant id is the only path segment after the prefix: URL-safe base64.
+    grant_id = target.path[len(DOWNLOAD_PATH_PREFIX) :]
+    return (
+        target.scheme == mcp.scheme
+        and target.host == mcp.host
+        and target.port == mcp.port
+        and not target.userinfo
+        and not target.query
+        and target.path.startswith(DOWNLOAD_PATH_PREFIX)
+        and DOWNLOAD_GRANT_ID.fullmatch(grant_id) is not None
+    )
+
+
+async def stream_download(link: str, name: str, token: str | None = None) -> StreamingResponse:
+    """Pass a `get_file` download link through to the browser as it arrives.
+
+    The link works once and needs no credentials, so it is followed here rather than
+    handed to the browser: the browser only ever talks to this app.
+    """
+    # A read timeout between chunks, so a stalled download doesn't hold the connection
+    # forever. It bounds the gap between chunks, not the whole download.
+    client = httpx2.AsyncClient(timeout=httpx2.Timeout(30.0, read=60.0), follow_redirects=False)
+    try:
+        upstream = await client.send(client.build_request("GET", link), stream=True)
+    except httpx2.HTTPError as exc:
+        await client.aclose()
+        # Not the exception text: it can include the link, which is a credential.
+        print(f"[Files] download link failed: {type(exc).__name__}")
+        raise HTTPException(status_code=502, detail="Download failed") from exc
+    if upstream.status_code != 200:
+        status_code = upstream.status_code
+        detail = (await upstream.aread()).decode(errors="replace")[:300]
+        await upstream.aclose()
+        await client.aclose()
+        print(f"[Files] download link returned {status_code}")
+        message = (
+            "The file has expired. Ask for it again."
+            if status_code == 410 and "file has expired" in detail
+            else "Download failed. Try again."
+        )
+        raise HTTPException(status_code=502, detail=message)
+
+    async def close() -> None:
+        # Safe to call twice: once when the body ends, and again after the response.
+        await upstream.aclose()
+        await client.aclose()
+
+    async def body() -> AsyncGenerator[bytes, None]:
+        try:
+            async for chunk in upstream.aiter_bytes():
+                yield chunk
+        finally:
+            await close()
+
+    headers = attachment_headers(name, token)
+    return StreamingResponse(
+        body(),
+        media_type=upstream.headers.get("content-type", "application/octet-stream"),
+        headers=headers,
+        # Also close after the response, in case the browser left before the body started
+        # and the generator above never ran.
+        background=BackgroundTask(close),
+    )
+
+
+@router.get("/api/files")
+async def download_file(file_id: str, name: str = "file", token: str | None = None):
+    """Download a file the Analytics Agent produced, through the MCP server's `get_file`.
+
+    With `as_file`, the MCP server returns a one-time link that streams the file from
+    ThoughtSpot, so a file of any size downloads without being held in memory here or
+    there. Servers without download links return the file inline instead. Either way the
+    MCP server checks the file belongs to a conversation this user can read.
+    """
+    if file_id not in shown_files:
+        raise HTTPException(status_code=404, detail="Unknown file")
+    try:
+        async with McpTurn() as mcp:
+            result = await mcp.call_tool("get_file", {"file_id": file_id, "as_file": True})
+    except Exception as exc:
+        # The type only: the error text is the MCP server's and is not meant for the browser.
+        print(f"[Files] get_file failed: {type(exc).__name__}")
+        raise HTTPException(status_code=502, detail="Download failed. Try again.") from exc
+    if getattr(result, "is_error", False):
+        # get_file's own message is written for people (expired, too large, no access).
+        raise HTTPException(status_code=502, detail=result_text(result)[:300])
+
+    payload = tool_payload(result)
+    link = payload.get("download_link")
+    if link:
+        if not is_mcp_download_link(link):
+            raise HTTPException(status_code=502, detail="get_file returned an unexpected link")
+        return await stream_download(link, payload.get("file_name") or name, token)
+
+    found = resource_bytes(result)
+    if not found:
+        raise HTTPException(status_code=502, detail="get_file returned no file")
+    data, mime_type = found
+    return Response(content=data, media_type=mime_type, headers=attachment_headers(name, token))
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     refresher = asyncio.create_task(keep_server_token_fresh()) if CAN_MINT_TOKENS else None
@@ -1121,9 +1387,12 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
 
 def create_app(title: str = "ThoughtSpot Agent") -> FastAPI:
     app = FastAPI(title=title, lifespan=lifespan)
+    # Only the app's own UI may call the API from a browser. The Vite dev server proxies
+    # `/api`, so its calls are same-origin anyway; this stops any other site the user has
+    # open from reading chats, tokens or files.
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=["*"],
+        allow_origins=APP_ORIGINS,
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
