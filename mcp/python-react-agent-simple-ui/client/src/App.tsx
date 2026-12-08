@@ -188,10 +188,39 @@ const embedDarkCustomizations: CustomisationsInterface = {
 // on - the toggle re-creates the frames already on screen (see AnswerFrame). Light leaves
 // it unset, so ThoughtSpot's own default styling applies untouched. It is not set in
 // init() on purpose: init() runs once, so a theme set there could never change.
+const answerEditConfig = (): AutoMCPFrameRendererViewConfig => {
+  const mode = new URLSearchParams(window.location.search).get("answerEditMode");
+  if (mode !== "container") {
+    return { answerEditMode: mode === "frame" ? "frame" : "overlay" };
+  }
+  const showPanel = (show: boolean) => {
+    const panel = document.getElementById("answer-editor");
+    if (panel) panel.hidden = !show;
+  };
+  return {
+    answerEditContainer: "#answer-editor",
+    onEditStart: () => showPanel(true),
+    onEditEnd: ({ status }) => {
+      showPanel(false);
+      console.log("[answer edit]", status);
+    },
+  };
+};
+
 const embedViewConfig: AutoMCPFrameRendererViewConfig = {
   frameParams: {
     height: "600px",
   },
+  // Edit opens a full-window editor over the chat by default. Open the app with
+  // ?answerEditMode=frame to edit inside the chart's own frame instead, or with
+  // ?answerEditMode=container to edit in this app's own side panel (#answer-editor
+  // in index.html, styled in App.css).
+  ...answerEditConfig(),
+  // Demo only: ?enableMcpAnswerEdit=true turns the ThoughtSpot flag on in the
+  // answer frames, for a cluster where it is not on yet.
+  ...(new URLSearchParams(window.location.search).get("enableMcpAnswerEdit") === "true"
+    ? { additionalFlags: { enableMcpAnswerEdit: true } }
+    : {}),
 };
 
 const setEmbedTheme = (theme: Theme) => {

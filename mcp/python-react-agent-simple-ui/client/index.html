@@ -17,6 +17,9 @@
   </head>
   <body>
     <div id="root"></div>
+    <!-- Where the answer editor opens with ?answerEditMode=container. Outside the
+         React root, so a re-render never touches the editor inside it. -->
+    <div id="answer-editor" hidden></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

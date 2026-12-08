@@ -868,3 +868,19 @@ body {
 .conversation-delete:hover {
   color: var(--delete-hover);
 }
+
+/* Side panel the answer editor opens in (?answerEditMode=container). */
+#answer-editor {
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: min(75vw, 1200px);
+  z-index: 1000;
+  background: #fff;
+  box-shadow: -8px 0 24px rgba(0, 0, 0, 0.25);
+}
+
+#answer-editor[hidden] {
+  display: none;
+}
