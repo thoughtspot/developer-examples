@@ -11,4 +11,8 @@
 5. [Trusted auth server python](./trusted-auth-server-python/)
 6. [Org inactive users cleanup](./ts-org-inactive-users-cleanup/)
 7. [Liveboard schedule webhook](./liveboard-schedule-webhook/)
+8. [Custom email demo](./custom-email-demo/)
+9. [Custom mails](./custom-mails/)
+  - [Request access](./custom-mails/request-access/)
+  - [Share](./custom-mails/share/)
 
