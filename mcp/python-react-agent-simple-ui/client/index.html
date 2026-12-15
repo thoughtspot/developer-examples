@@ -19,7 +19,10 @@
     <div id="root"></div>
     <!-- Where the answer editor opens when Edit is clicked on a chart. Outside the
          React root, so a re-render never touches the editor inside it. -->
-    <div id="answer-editor" hidden></div>
+    <div id="answer-editor-panel" hidden>
+      <button type="button" id="answer-editor-close" aria-label="Close the editor">&times;</button>
+      <div id="answer-editor"></div>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>
