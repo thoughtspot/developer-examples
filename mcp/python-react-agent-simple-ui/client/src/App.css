@@ -869,18 +869,44 @@ body {
   color: var(--delete-hover);
 }
 
-/* Side panel the answer editor opens in. Hidden until Edit is clicked on a chart. */
-body > #answer-editor {
+/* Full-page panel the answer editor opens in, so the editor's own overlay covers the
+   whole page. Hidden until Edit is clicked on a chart. */
+body > #answer-editor-panel {
   position: fixed;
-  top: 0;
-  right: 0;
-  bottom: 0;
-  width: min(75vw, 1200px);
+  inset: 0;
   z-index: 1000;
-  background: #fff;
-  box-shadow: -8px 0 24px rgba(0, 0, 0, 0.25);
+  display: flex;
+  flex-direction: column;
+  background: var(--surface);
 }
 
-body > #answer-editor[hidden] {
+body > #answer-editor-panel[hidden] {
   display: none;
+}
+
+/* Floats over the editor. Its own background keeps it visible on the overlay too. */
+#answer-editor-close {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  z-index: 1;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: var(--surface);
+  line-height: 1;
+  color: var(--text-secondary);
+  font-size: 24px;
+  cursor: pointer;
+}
+
+#answer-editor-close:hover {
+  color: var(--text);
+}
+
+#answer-editor {
+  flex: 1;
+  min-height: 0;
 }

@@ -183,33 +183,46 @@ const embedDarkCustomizations: CustomisationsInterface = {
   },
 };
 
+// Looked up once, before any chat renders, and handed to the SDK as the element.
+// Chat messages can carry HTML, so a lookup by id later could find a look-alike.
+const answerEditorPanel = document.querySelector<HTMLElement>("body > #answer-editor-panel");
+const answerEditor = answerEditorPanel?.querySelector<HTMLElement>("#answer-editor") ?? null;
+
+const showAnswerEditor = (show: boolean) => {
+  if (answerEditorPanel) answerEditorPanel.hidden = !show;
+};
+
+// Closes an editor that never reports back, such as one showing an error or a sign-in
+// page. Removing the editor's frame is how the SDK lets the app cancel it.
+const closeAnswerEditor = () => {
+  answerEditor?.replaceChildren();
+  showAnswerEditor(false);
+};
+answerEditorPanel
+  ?.querySelector("#answer-editor-close")
+  ?.addEventListener("click", closeAnswerEditor);
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && answerEditorPanel && !answerEditorPanel.hidden) {
+    closeAnswerEditor();
+  }
+});
+
 // The view config every chart frame is built from. The renderer reads it each time it
 // creates a frame, so setting `customizations` here themes every frame created from then
 // on - the toggle re-creates the frames already on screen (see AnswerFrame). Light leaves
 // it unset, so ThoughtSpot's own default styling applies untouched. It is not set in
 // init() on purpose: init() runs once, so a theme set there could never change.
-// Looked up once, before any chat renders, and handed to the SDK as the element.
-// Chat messages can carry HTML, so a lookup by id later could find a look-alike.
-const answerEditor = document.querySelector<HTMLElement>("body > #answer-editor");
-
-const showAnswerEditor = (show: boolean) => {
-  if (answerEditor) answerEditor.hidden = !show;
-};
-
 const embedViewConfig: AutoMCPFrameRendererViewConfig = {
   frameParams: {
     height: "600px",
   },
-  // Edit on a chart opens the ThoughtSpot answer editor in this app's own side panel
-  // (#answer-editor in index.html, styled in App.css). The SDK puts the editor in it
-  // and takes it out again; the app only shows and hides the panel. The chart
+  // Edit on a chart opens the ThoughtSpot answer editor in this app's own full-page panel
+  // (#answer-editor-panel in index.html, styled in App.css). The SDK puts the editor
+  // in it and takes it out again; the app only shows and hides the panel. The chart
   // refreshes by itself after a save.
   ...(answerEditor ? { answerEditContainer: answerEditor } : {}),
   onEditStart: () => showAnswerEditor(true),
   onEditEnd: () => showAnswerEditor(false),
-  // Turns answer editing on in ThoughtSpot for the frames this app embeds, so it
-  // works on a cluster where the enableMcpAnswerEdit flag is not on yet.
-  additionalFlags: { enableMcpAnswerEdit: true },
 };
 
 const setEmbedTheme = (theme: Theme) => {
