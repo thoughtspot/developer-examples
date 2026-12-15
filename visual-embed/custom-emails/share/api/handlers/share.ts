@@ -43,14 +43,11 @@ export const sharePrecheck: RequestHandler = async (req, res) => {
 /**
  * STEP 2 — POST /api/share-notify
  * Called by the page on EmbedEvent.Share "end", after ThoughtSpot saved the share.
- * Models and tables send no EmbedEvent.Share, so for them the page builds the same body
- * from the intercepted request and sets verifyAfterShare.
  * Body:     the Share event payload { object, actor, recipients } + orgId + permissionsBefore
- *           (+ verifyAfterShare)
  * Response: { sharedEmails: [emails], revokedEmails: [emails] }
  */
 export const shareNotify: RequestHandler = async (req, res) => {
-  const { object, actor, recipients, orgId, permissionsBefore, verifyAfterShare } = req.body || {};
+  const { object, actor, recipients, orgId, permissionsBefore } = req.body || {};
   const sharedObject = object && { id: object.id, type: normalizeObjectType(object.type) };
   try {
     const { sharedRecipients, revokedRecipients, sharer, objectName, objectLabel } = await resolveEmailRecipients({
@@ -59,7 +56,6 @@ export const shareNotify: RequestHandler = async (req, res) => {
       recipients,
       orgId,
       permissionsBefore,
-      verifyAfterShare: Boolean(verifyAfterShare),
     });
 
     const commonEmailFields = {

@@ -12,6 +12,16 @@ questions:
 
 When a user opens an embedded Liveboard they can't see, ThoughtSpot shows a **Request access** button and emails the owner. This example sends that email yourself instead: from your own mail server, with your own branding and wording.
 
+## Limitations
+
+- This example intercepts the internal Prism operation `op=RequestAccessObject` and depends on its request shape. This is not a public, supported contract and may change in any release without notice.
+- This is a stopgap until ThoughtSpot sends these emails as webhooks.
+- To disable ThoughtSpot's built-in Request access email for users who open ThoughtSpot outside the embed, set this cluster flag:
+
+  ```sh
+  tscli --adv service add-javaopt tomcat.tomcat D orion.sendAccessRequestEmailEnabled false
+  ```
+
 ## How it works
 
 ```
@@ -90,7 +100,7 @@ index.html                     # Vite page entry point
 
 ## Demo
 
-Open in [StackBlitz](https://stackblitz.com/github/thoughtspot/developer-examples/tree/main/visual-embed/custom-mails/request-access?file=src/main.ts)
+Open in [StackBlitz](https://stackblitz.com/github/thoughtspot/developer-examples/tree/main/visual-embed/custom-emails/request-access?file=src/main.ts)
 > First load imports the repo into StackBlitz and can take a moment — if it stalls on "Mounting environment", refresh the page once.
 
 ## Documentation
@@ -104,7 +114,7 @@ Open in [StackBlitz](https://stackblitz.com/github/thoughtspot/developer-example
 
 ```
 $ git clone https://github.com/thoughtspot/developer-examples
-$ cd developer-examples/visual-embed/custom-mails/request-access
+$ cd developer-examples/visual-embed/custom-emails/request-access
 ```
 ```
 $ npm i

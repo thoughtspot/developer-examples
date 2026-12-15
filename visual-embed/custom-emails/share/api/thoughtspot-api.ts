@@ -21,13 +21,12 @@ const METADATA_SEARCH_TYPES: Record<string, string> = {
   LIVEBOARD: "LIVEBOARD",
   ANSWER: "ANSWER",
   FOLDER: "COLLECTION",
-  LOGICAL_TABLE: "LOGICAL_TABLE", // Models and tables
 };
 
 /**
  * The Share request names objects PINBOARD_ANSWER_BOOK / QUESTION_ANSWER_BOOK, while
- * EmbedEvent.Share names them LIVEBOARD / ANSWER. Other types (FOLDER, LOGICAL_TABLE)
- * are the same in both. This turns either name into the EmbedEvent.Share one.
+ * EmbedEvent.Share names them LIVEBOARD / ANSWER. FOLDER is the same in both.
+ * This turns either name into the EmbedEvent.Share one.
  */
 export function normalizeObjectType(type: string) {
   return ({ PINBOARD_ANSWER_BOOK: "LIVEBOARD", QUESTION_ANSWER_BOOK: "ANSWER" } as Record<string, string>)[type] ?? type;
@@ -118,18 +117,16 @@ export async function fetchUser(userId: string, orgId: OrgId) {
 /**
  * The object's name and what to call it in the email, e.g.
  * { name: "(Sample) Sales Performance", label: "Liveboard" }. name is null if unknown.
- * A LOGICAL_TABLE is a "Model" when it is one (subtype WORKSHEET), otherwise a "Table".
  */
 export async function fetchObjectInfo(sharedObject: { id: string; type: string }, orgId: OrgId) {
   const type = normalizeObjectType(sharedObject.type);
-  let label = OBJECT_TYPE_LABELS[type] ?? (type === "LOGICAL_TABLE" ? "Table" : "object");
+  const label = OBJECT_TYPE_LABELS[type] ?? "object";
   const metadataType = METADATA_SEARCH_TYPES[type];
   if (!metadataType) return { name: null, label };
   try {
     const [result] = await client(orgId).searchMetadata({
       metadata: [{ identifier: sharedObject.id, type: metadataType as any }],
     });
-    if (type === "LOGICAL_TABLE" && result?.metadata_header?.type === "WORKSHEET") label = "Model";
     return { name: (result?.metadata_name as string | undefined) ?? null, label };
   } catch (error: any) {
     console.warn("[share] object name lookup failed:", error.message);

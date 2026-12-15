@@ -66,20 +66,14 @@ export async function resolveEmailRecipients({
   recipients,
   orgId,
   permissionsBefore,
-  verifyAfterShare = false,
 }: {
   sharedObject: SharedObject;
   actor?: { userId?: string; userName?: string };
   recipients: ShareRecipient[];
   orgId: OrgId;
   permissionsBefore: PermissionsBefore;
-  // true when there was no EmbedEvent.Share: read the real access after the share
-  verifyAfterShare?: boolean;
 }) {
   const sharerId = actor?.userId;
-  if (verifyAfterShare) {
-    recipients = await withPermissionsAfterShare(recipients, sharedObject, orgId, permissionsBefore);
-  }
 
   // a) keep only recipients whose permission changed (never the sharer)
   const { grantedRecipients, revokedPrincipals } = splitChangedRecipients(recipients, sharerId, permissionsBefore);
@@ -131,42 +125,6 @@ export async function resolveEmailRecipients({
 
 // ---- helpers ----------------------------------------------------------------
 
-const AFTER_SHARE_CHECKS = 3;
-const AFTER_SHARE_CHECK_INTERVAL_MS = 2000;
-
-/**
- * For shares without EmbedEvent.Share we don't know if the share was saved, so instead of
- * the permission the user picked, use the access each recipient really has now. If the
- * share failed, nothing changed and no one is emailed. The share may still be saving, so
- * check again a few times until some access differs from before.
- */
-async function withPermissionsAfterShare(
-  recipients: ShareRecipient[],
-  sharedObject: SharedObject,
-  orgId: OrgId,
-  permissionsBefore: PermissionsBefore,
-): Promise<ShareRecipient[]> {
-  let checked = recipients;
-  for (let attempt = 1; attempt <= AFTER_SHARE_CHECKS; attempt++) {
-    const permissionsAfter = await fetchEffectivePermissions({
-      objectId: sharedObject.id,
-      principalIds: recipients.map((recipient) => recipient.id),
-      orgId,
-    });
-    if (!permissionsAfter) return recipients; // check failed: trust what the user picked
-    checked = recipients.map((recipient) => ({
-      ...recipient,
-      permission: permissionsAfter.get(recipient.id) || NO_ACCESS,
-    }));
-    const anyChanged =
-      !permissionsBefore ||
-      checked.some((recipient) => (permissionsBefore[recipient.id] || NO_ACCESS) !== recipient.permission);
-    if (anyChanged || attempt === AFTER_SHARE_CHECKS) break;
-    await new Promise((resolve) => setTimeout(resolve, AFTER_SHARE_CHECK_INTERVAL_MS));
-  }
-  return checked;
-}
-
 /**
  * Compares each recipient's permission now (from the Share event) with
  * before (from step 1). Returns the changed ones, split into granted / revoked.
@@ -194,7 +152,7 @@ async function resolveUserIds(recipient: ShareRecipient, orgId: OrgId): Promise<
   if (recipient.type === USER_PRINCIPAL_TYPE) return [recipient.id];
   // For a group, everyone in it gets the email
   if (GROUP_PRINCIPAL_TYPES.has(recipient.type)) return fetchGroupMemberIds(recipient.id, orgId);
-  // No type (shares without EmbedEvent.Share): a user if one has this id, otherwise a group
+  // If the recipient type is absent, try resolving it as a user first, then as a group.
   if (!recipient.type) {
     if (await fetchUser(recipient.id, orgId).catch(() => undefined)) return [recipient.id];
     return fetchGroupMemberIds(recipient.id, orgId).catch(() => []);

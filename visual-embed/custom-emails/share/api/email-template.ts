@@ -27,7 +27,7 @@ interface EmailFields {
   recipientName: string;
   sharerName: string;
   sharerEmail?: string;
-  objectLabel: string; // "Liveboard", "Answer", "Collection", "Model", "Table", ...
+  objectLabel: string; // "Liveboard", "Answer", "Collection"
   objectName?: string | null;
 }
 

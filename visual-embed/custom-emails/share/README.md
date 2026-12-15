@@ -10,7 +10,12 @@ questions:
 
 # Custom share emails
 
-When a user shares a Liveboard, Answer, Collection, Model or table in embedded ThoughtSpot, this example sends the emails yourself: from your own mail server, with your own branding and wording. Each person whose access changed gets a **"shared with you"** email, and each person whose access was removed gets an **"access revoked"** email.
+When a user shares a Liveboard, Answer or Collection in embedded ThoughtSpot, this example sends the emails yourself: from your own mail server, with your own branding and wording. Each person whose access changed gets a **"shared with you"** email, and each person whose access was removed gets an **"access revoked"** email.
+
+## Limitations
+
+- This example intercepts the internal Prism operation `op=Share` and depends on its request shape. This is not a public, supported contract and may change in any release without notice.
+- This is a stopgap until ThoughtSpot sends these emails as webhooks.
 
 ## How it works
 
@@ -34,8 +39,6 @@ STEP 2 — EmbedEvent.Share "end"
 
 The Share call still goes to ThoughtSpot: the page only holds it long enough to read the permissions before the share is saved.
 
-**Models and tables** (`LOGICAL_TABLE`) are shared from a different dialog that saves the share but sends no `EmbedEvent.Share`. When no Share event arrives within 5 seconds of a share, the page runs step 2 itself from the request it held, with `verifyAfterShare: true`. Without the event the page can't tell whether the share succeeded, so the server reads each recipient's access **after** the share and emails only real changes. If the share failed, nobody is emailed. These emails have no Open link.
-
 Who gets an email:
 
 | Access before → after | Email |
@@ -54,10 +57,8 @@ Each share makes several REST API calls from your server, and some of them repea
 | --- | --- | --- |
 | `POST /api/rest/2.0/security/metadata/fetch-permissions` | Step 1: access before the share | 1 |
 | `POST /api/rest/2.0/security/metadata/fetch-permissions` | Step 2: check that revoked users really lost access | 1 if anyone lost access |
-| `POST /api/rest/2.0/security/metadata/fetch-permissions` | Step 2, Models and tables only: access after the share | 1 to 3 (retried every 2 seconds until access changes) |
 | `POST /api/rest/2.0/groups/search` | Step 2: members of each group whose access changed | **1 per group, plus 1 per sub-group** |
 | `POST /api/rest/2.0/users/search` | Step 2: email and name of each user who gets an email, plus the sharer | **1 per user** |
-| `POST /api/rest/2.0/users/search` | Step 2, Models and tables only: is each recipient a user or a group? | **1 per recipient** |
 | `POST /api/rest/2.0/metadata/search` | Step 2: the object's name | 1 |
 | `POST /api/rest/2.0/auth/token/full` | Service user token | 1 when there is no cached token or it is about to expire |
 
@@ -128,7 +129,7 @@ index.html                      # Vite page entry point
 
 ## Demo
 
-Open in [StackBlitz](https://stackblitz.com/github/thoughtspot/developer-examples/tree/main/visual-embed/custom-mails/share?file=src/main.ts)
+Open in [StackBlitz](https://stackblitz.com/github/thoughtspot/developer-examples/tree/main/visual-embed/custom-emails/share?file=src/main.ts)
 > First load imports the repo into StackBlitz and can take a moment — if it stalls on "Mounting environment", refresh the page once.
 
 ## Documentation
@@ -142,7 +143,7 @@ Open in [StackBlitz](https://stackblitz.com/github/thoughtspot/developer-example
 
 ```
 $ git clone https://github.com/thoughtspot/developer-examples
-$ cd developer-examples/visual-embed/custom-mails/share
+$ cd developer-examples/visual-embed/custom-emails/share
 ```
 ```
 $ npm i
