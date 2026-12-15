@@ -71,15 +71,17 @@ For production, spread out the calls:
 
 ## Key Usage
 
-The page ([src/index.html](./src/index.html)):
+The page ([src/main.ts](./src/main.ts)):
 
-```js
-const appEmbed = new tsembed.AppEmbed("#embed", {
+```ts
+import { AppEmbed, EmbedEvent } from "@thoughtspot/visual-embed-sdk";
+
+const appEmbed = new AppEmbed("#embed", {
   interceptUrls: ["/prism/?op=Share"], // hold the Share call so you can look first
 });
 
 // STEP 1: read the permissions before ThoughtSpot saves the share, then let it through
-appEmbed.on(tsembed.EmbedEvent.ApiIntercept, async (payload, responder) => {
+appEmbed.on(EmbedEvent.ApiIntercept, async (payload, responder) => {
   const { objects, permissions } = payload.init.body.variables;
   const { objectId, permissionsBefore } = await postJson("/api/share-precheck", { objects, permissions, orgId });
   permissionsBeforeByObjectId.set(objectId, permissionsBefore);
@@ -87,14 +89,14 @@ appEmbed.on(tsembed.EmbedEvent.ApiIntercept, async (payload, responder) => {
 });
 
 // STEP 2: the share was saved, send the emails
-appEmbed.on(tsembed.EmbedEvent.Share, async (payload) => {
+appEmbed.on(EmbedEvent.Share, async (payload) => {
   if (payload.status !== "end") return;
   const permissionsBefore = permissionsBeforeByObjectId.get(payload.data.object.id);
   await postJson("/api/share-notify", { ...payload.data, orgId, permissionsBefore });
 });
 ```
 
-The server ([src/thoughtspot-api.ts](./src/thoughtspot-api.ts)):
+The server ([api/thoughtspot-api.ts](./api/thoughtspot-api.ts)):
 
 ```typescript
 // Who has access right now, from any source (directly or through a group)
@@ -111,20 +113,22 @@ const [group] = await client.searchUserGroups({ group_identifier: groupId, inclu
 ## File Structure
 
 ```
+api/
+├── handlers/share.ts           # POST /api/share-precheck and POST /api/share-notify
+├── share-rules.ts              # Decides who gets which email. No HTTP here, only the rules
+├── thoughtspot-api.ts          # ThoughtSpot REST API calls
+├── thoughtspot-clients/        # Basic and authenticated clients, token cache per user and org
+├── email-template.ts           # Your branded emails: change colors, logo and wording here
+├── constants.ts                # Settings read from .env
+└── server.ts                   # Express API: GET /api/config and the two share endpoints
 src/
-├── index.html           # Embeds ThoughtSpot and hooks into Share (steps 1 and 2)
-├── index.ts             # Express server: the page, GET /api/config and the two endpoints
-├── handlers/share.ts    # POST /api/share-precheck and POST /api/share-notify
-├── share-rules.ts       # Decides who gets which email. No HTTP here, only the rules
-├── thoughtspot-api.ts   # The 4 ThoughtSpot REST APIs, one function each
-├── thoughtspot-clients/ # Basic and authenticated clients, token cache per user and org
-├── email-template.ts    # Your branded emails: change colors, logo and wording here
-└── constants.ts         # Settings read from .env
+└── main.ts                     # Embeds ThoughtSpot and hooks into Share (steps 1 and 2)
+index.html                      # Vite page entry point
 ```
 
 ## Demo
 
-Open in [StackBlitz](https://stackblitz.com/github/thoughtspot/developer-examples/tree/main/rest-api/custom-mails/share?file=src/index.html)
+Open in [StackBlitz](https://stackblitz.com/github/thoughtspot/developer-examples/tree/main/visual-embed/custom-mails/share?file=src/main.ts)
 > First load imports the repo into StackBlitz and can take a moment — if it stalls on "Mounting environment", refresh the page once.
 
 ## Documentation
@@ -138,11 +142,13 @@ Open in [StackBlitz](https://stackblitz.com/github/thoughtspot/developer-example
 
 ```
 $ git clone https://github.com/thoughtspot/developer-examples
-$ cd developer-examples/rest-api/custom-mails/share
+$ cd developer-examples/visual-embed/custom-mails/share
 ```
 ```
 $ npm i
 ```
+
+This also installs the Visual Embed SDK and Vite. The page (`src/main.ts`) imports the SDK from npm. `npm run start` starts the Vite dev server and Express API server; Vite proxies `/api` requests to Express, so there is no separate build step. The SDK version is locked in `package-lock.json`; to upgrade, run `npm install @thoughtspot/visual-embed-sdk@latest`.
 
 Copy `.env.example` to `.env` and set:
 
@@ -151,7 +157,7 @@ Copy `.env.example` to `.env` and set:
 | `THOUGHTSPOT_HOST` | Your ThoughtSpot instance |
 | `THOUGHTSPOT_USERNAME` | Service user the server reads permissions, groups and users with. Use an admin, so it can see every object, group member and email in every org |
 | `THOUGHTSPOT_PASSWORD` or `SECRET_KEY` | The service user's password, or your cluster's secret key for trusted authentication (recommended in production) |
-| `SMTP_URL` | Your mail server, e.g. `smtps://user:password@smtp.yourcompany.com:465`. Leave empty to save the email to `email-preview.html` instead |
+| `SMTP_URL` | Your mail server, e.g. `smtps://user:password@smtp.example.com:465`. Leave empty to save the email to `email-preview.html` instead |
 | `MAIL_FROM`, `BRAND_NAME`, `BRAND_COLOR` | The sender and the branding used in `src/email-template.ts` |
 
 To see the emails without sending real ones, run [Mailpit](https://mailpit.axllent.org/) (`brew install mailpit && mailpit`, inbox at http://localhost:8025). `.env.example` already points `SMTP_URL` at it.

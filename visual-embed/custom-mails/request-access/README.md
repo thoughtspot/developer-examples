@@ -33,16 +33,18 @@ The page answers the held call with those emails (execute: false)
 
 ## Key Usage
 
-The page ([src/index.html](./src/index.html)):
+The page ([src/main.ts](./src/main.ts)):
 
-```js
-const embed = new tsembed.LiveboardEmbed("#embed", {
+```ts
+import { LiveboardEmbed, EmbedEvent } from "@thoughtspot/visual-embed-sdk";
+
+const embed = new LiveboardEmbed("#embed", {
   liveboardId,
   // Hold the Request access call, so you can answer it yourself
   interceptUrls: ["/prism/?op=RequestAccessObject"],
 });
 
-embed.on(tsembed.EmbedEvent.ApiIntercept, async (payload, responder) => {
+embed.on(EmbedEvent.ApiIntercept, async (payload, responder) => {
   const { variables } = payload.init.body; // userId, objectId, objectType, accessType, message
 
   const { emails } = await fetch("/api/request-access", {
@@ -58,7 +60,7 @@ embed.on(tsembed.EmbedEvent.ApiIntercept, async (payload, responder) => {
 });
 ```
 
-The server ([src/handlers/request-access.ts](./src/handlers/request-access.ts)):
+The server ([api/handlers/request-access.ts](./api/handlers/request-access.ts)):
 
 ```typescript
 // The requester can't see the object, so look it up as the service user from .env
@@ -75,18 +77,20 @@ res.json({ emails: [owner.email] });
 ## File Structure
 
 ```
+api/
+├── handlers/request-access.ts # Finds the owner and requester, then sends the email
+├── thoughtspot-clients/       # Basic and authenticated clients, token cache per user and org
+├── email-template.ts          # Your branded email: change colors, logo and wording here
+├── constants.ts               # Settings read from .env
+└── server.ts                  # Express API: GET /api/config and POST /api/request-access
 src/
-├── index.html           # Embeds the Liveboard and intercepts Request access
-├── index.ts             # Express server: the page, GET /api/config (host and Liveboard from .env) and POST /api/request-access
-├── handlers/            # request-access: finds the owner and requester, sends the email
-├── thoughtspot-clients/ # Basic and authenticated clients, token cache per user and org
-├── email-template.ts    # Your branded email: change colors, logo and wording here
-└── constants.ts         # Settings read from .env
+└── main.ts                    # Embeds the Liveboard or Answer and intercepts Request access
+index.html                     # Vite page entry point
 ```
 
 ## Demo
 
-Open in [StackBlitz](https://stackblitz.com/github/thoughtspot/developer-examples/tree/main/rest-api/custom-mails/request-access?file=src/index.html)
+Open in [StackBlitz](https://stackblitz.com/github/thoughtspot/developer-examples/tree/main/visual-embed/custom-mails/request-access?file=src/main.ts)
 > First load imports the repo into StackBlitz and can take a moment — if it stalls on "Mounting environment", refresh the page once.
 
 ## Documentation
@@ -100,11 +104,13 @@ Open in [StackBlitz](https://stackblitz.com/github/thoughtspot/developer-example
 
 ```
 $ git clone https://github.com/thoughtspot/developer-examples
-$ cd developer-examples/rest-api/custom-mails/request-access
+$ cd developer-examples/visual-embed/custom-mails/request-access
 ```
 ```
 $ npm i
 ```
+
+This also installs the Visual Embed SDK and Vite. The page (`src/main.ts`) imports the SDK from npm. `npm run start` starts the Vite dev server and Express API server; Vite proxies `/api` requests to Express, so there is no separate build step. The SDK version is locked in `package-lock.json`; to upgrade, run `npm install @thoughtspot/visual-embed-sdk@latest`.
 
 Copy `.env.example` to `.env` and set:
 
@@ -115,7 +121,7 @@ Copy `.env.example` to `.env` and set:
 | `ANSWER_ID` | The saved Answer to embed at http://localhost:3000/?answer |
 | `THOUGHTSPOT_USERNAME` | Service user the server looks objects and users up with. It must be able to see the objects users ask for, and search users in every org |
 | `THOUGHTSPOT_PASSWORD` or `SECRET_KEY` | The service user's password, or your cluster's secret key for trusted authentication (recommended in production) |
-| `SMTP_URL` | Your mail server, e.g. `smtps://user:password@smtp.yourcompany.com:465`. Leave empty to save the email to `email-preview.html` instead |
+| `SMTP_URL` | Your mail server, e.g. `smtps://user:password@smtp.example.com:465`. Leave empty to save the email to `email-preview.html` instead |
 | `MAIL_FROM`, `BRAND_NAME`, `BRAND_COLOR` | The sender and the branding used in `src/email-template.ts` |
 
 To see the emails without sending real ones, run [Mailpit](https://mailpit.axllent.org/) (`brew install mailpit && mailpit`, inbox at http://localhost:8025). `.env.example` already points `SMTP_URL` at it.

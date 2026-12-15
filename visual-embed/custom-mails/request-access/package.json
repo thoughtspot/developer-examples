@@ -4,16 +4,23 @@
     "version": "0.0.0",
     "type": "module",
     "scripts": {
-        "start": "tsx --env-file=.env src/index.ts"
+        "server": "tsx --env-file=.env api/server.ts",
+        "dev": "vite --port 3000",
+        "build": "tsc -b && vite build",
+        "preview": "vite preview",
+        "start": "npm run server & npm run dev"
     },
     "dependencies": {
         "@thoughtspot/rest-api-sdk": "^2.31.0",
+        "@thoughtspot/visual-embed-sdk": "latest",
         "express": "^4.21.2",
         "nodemailer": "^7.0.3",
         "tsx": "^4.19.2"
     },
     "devDependencies": {
         "@types/express": "^5.0.0",
-        "@types/nodemailer": "^6.4.17"
+        "@types/nodemailer": "^6.4.17",
+        "typescript": "~5.8.3",
+        "vite": "^6.3.5"
     }
 }

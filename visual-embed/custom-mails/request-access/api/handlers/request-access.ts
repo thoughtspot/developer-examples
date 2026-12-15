@@ -5,9 +5,9 @@ import { THOUGHTSPOT_HOST, THOUGHTSPOT_USERNAME } from "../constants";
 import { buildRequestAccessEmail } from "../email-template";
 import { getAuthenticatedClient } from "../thoughtspot-clients/authenticated-client";
 
-// Your own mail server, e.g. smtps://user:password@smtp.yourcompany.com:465
+// Your own mail server, e.g. smtps://user:password@smtp.example.com:465
 const mailer = process.env.SMTP_URL ? nodemailer.createTransport(process.env.SMTP_URL) : null;
-const MAIL_FROM = process.env.MAIL_FROM || "Acme Analytics <access@example.com>";
+const MAIL_FROM = process.env.MAIL_FROM || "Your Company <access@example.com>";
 
 // The object type in the Request access call, mapped to the REST API metadata type
 const TYPE_MAP: Record<string, "LIVEBOARD" | "ANSWER"> = {

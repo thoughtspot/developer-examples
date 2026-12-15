@@ -1,5 +1,6 @@
 // Server config
-export const PORT = process.env.PORT || 3000;
+// The API server. vite.config.ts proxies /api to this port.
+export const PORT = process.env.SERVER_PORT || 4000;
 
 // ThoughtSpot config
 export const THOUGHTSPOT_HOST = process.env.THOUGHTSPOT_HOST || '';

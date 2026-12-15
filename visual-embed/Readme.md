@@ -16,3 +16,6 @@
     - [Spotter Multiquery agent](./spotter/query-decomposition/)
 9. [Style customizations](./style-customizations/)
 10. [Visualization](./visualization/)
+11. [Custom mails](./custom-mails/)
+    - [Request access](./custom-mails/request-access/)
+    - [Share](./custom-mails/share/)

@@ -6,9 +6,9 @@ import { buildSharedEmail, buildRevokedEmail } from "../email-template";
 import { fetchPermissionsBeforeShare, resolveEmailRecipients } from "../share-rules";
 import { normalizeObjectType } from "../thoughtspot-api";
 
-// Your own mail server, e.g. smtps://user:password@smtp.yourcompany.com:465
+// Your own mail server, e.g. smtps://user:password@smtp.example.com:465
 const mailer = process.env.SMTP_URL ? nodemailer.createTransport(process.env.SMTP_URL) : null;
-const MAIL_FROM = process.env.MAIL_FROM || "Acme Analytics <share@example.com>";
+const MAIL_FROM = process.env.MAIL_FROM || "Your Company <share@example.com>";
 
 // Link in the "shared with you" email, per object type
 const OBJECT_LINK_PATHS: Record<string, (objectId: string) => string> = {

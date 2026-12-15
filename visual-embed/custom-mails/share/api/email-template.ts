@@ -1,6 +1,6 @@
 // Your branded "shared with you" and "access revoked" emails. Change the colors, logo and wording here.
 
-const BRAND_NAME = process.env.BRAND_NAME || "Acme Analytics";
+const BRAND_NAME = process.env.BRAND_NAME || "Your Company";
 const BRAND_COLOR = process.env.BRAND_COLOR || "#4f46e5";
 
 // Everything that comes from ThoughtSpot is escaped before it goes into the HTML
