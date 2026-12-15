@@ -1,8 +1,16 @@
 import { AppEmbed, AuthStatus, AuthType, EmbedEvent, init } from "@thoughtspot/visual-embed-sdk";
 
-type PendingShare = {
-  permissionsBefore: Record<string, string> | null;
-  cleanupTimer: ReturnType<typeof setTimeout>;
+type ShareObject = { id: string; type: string };
+type ShareEventData = {
+  object: { id: string; type: string };
+  actor?: { userId?: string; userName?: string };
+  recipients: { id: string; type: string; name?: string; permission: string }[];
+};
+type PendingShareAction = {
+  objects: ShareObject[];
+  permissionsBeforeByObjectId: Record<string, Record<string, string> | null>;
+  orgId: number | null;
+  cleanupTimer?: ReturnType<typeof setTimeout>;
 };
 type Responder = ((data: unknown) => void) | undefined;
 
@@ -10,19 +18,23 @@ type Responder = ((data: unknown) => void) | undefined;
 //   1. User clicks Share -> the Share request is intercepted (held)
 //   2. While held: ask our server who had what access BEFORE  (STEP 1)
 //   3. Release the request unchanged -> ThoughtSpot saves the share
-//   4. EmbedEvent.Share "end" -> our server sends the emails  (STEP 2)
+//   4. EmbedEvent.Share "end" -> send one email request for all objects (STEP 2)
 
 // THOUGHTSPOT_HOST from .env, served by the Express server
 const { thoughtSpotHost: THOUGHTSPOT_HOST } = await fetch("/api/config").then((r) => r.json());
 
 const SHARE_OPERATION_URL = "/prism/?op=Share";
 const INTERCEPT_TIMEOUT_MS = 30000; // if we don't respond in time, the share fails
-const PENDING_SHARE_CLEANUP_MS = 60000;
-const SUPPORTED_SHARE_OBJECT_TYPES = new Set([
-  "LIVEBOARD",
+const PENDING_SHARE_EXPIRY_MS = 60000;
+// The Prism request and EmbedEvent.Share use different names for Liveboards and Answers.
+const SUPPORTED_SHARE_REQUEST_OBJECT_TYPES = new Set([
   "PINBOARD_ANSWER_BOOK",
-  "ANSWER",
   "QUESTION_ANSWER_BOOK",
+  "FOLDER",
+]);
+const SUPPORTED_SHARE_EVENT_OBJECT_TYPES = new Set([
+  "LIVEBOARD",
+  "ANSWER",
   "FOLDER",
 ]);
 
@@ -44,8 +56,7 @@ const appEmbed = new AppEmbed("#embed", {
   showPrimaryNavbar: true,
 });
 
-// objectId -> permissions before the share, kept until the Share event arrives
-const pendingShareByObjectId = new Map<string, PendingShare>();
+const pendingShareActions: PendingShareAction[] = [];
 
 /** POSTs JSON to our own server and returns the parsed response. */
 async function postJson(url: string, requestBody: unknown) {
@@ -54,6 +65,7 @@ async function postJson(url: string, requestBody: unknown) {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(requestBody),
   });
+  if (!response.ok) throw new Error(`Request to ${url} failed with status ${response.status}`);
   return response.json();
 }
 
@@ -69,36 +81,45 @@ appEmbed.on(EmbedEvent.ApiIntercept, async (payload, responder) => {
 
   const isShareRequest =
     String(interceptedRequest.input).includes("op=Share") &&
-    shareVariables?.objects &&
-    shareVariables?.permissions;
+    Array.isArray(shareVariables?.objects) &&
+    Array.isArray(shareVariables?.permissions);
 
   // Not the Share call: let it through unchanged (always respond, or it times out).
   if (!isShareRequest) return releaseRequest(responder);
 
-  // Only process object types that emit EmbedEvent.Share in this example.
-  if (!SUPPORTED_SHARE_OBJECT_TYPES.has(shareVariables.objects[0]?.type)) {
+  const supportedObjects = shareVariables.objects.filter(
+    (object: { id?: string; type?: string }): object is ShareObject =>
+      Boolean(object?.id && object.type && SUPPORTED_SHARE_REQUEST_OBJECT_TYPES.has(object.type)),
+  );
+  if (supportedObjects.length === 0) {
     return releaseRequest(responder);
   }
 
   try {
-    const { objectId, permissionsBefore } = await postJson("/api/share-precheck", {
-      objects: shareVariables.objects,
+    const { permissionsBeforeByObjectId } = await postJson("/api/share-precheck", {
+      objects: supportedObjects,
       permissions: shareVariables.permissions,
       orgId: currentOrgId,
     });
-    if (objectId) {
-      clearTimeout(pendingShareByObjectId.get(objectId)?.cleanupTimer);
-      pendingShareByObjectId.set(objectId, {
-        permissionsBefore,
-        cleanupTimer: setTimeout(() => pendingShareByObjectId.delete(objectId), PENDING_SHARE_CLEANUP_MS),
-      });
-    }
+    const action: PendingShareAction = {
+      objects: supportedObjects,
+      permissionsBeforeByObjectId,
+      orgId: currentOrgId,
+    };
+    action.cleanupTimer = setTimeout(() => removePendingShareAction(action), PENDING_SHARE_EXPIRY_MS);
+    pendingShareActions.push(action);
   } catch (error) {
     console.error("[share] precheck failed", error);
   } finally {
     releaseRequest(responder); // always release the real Share request
   }
 });
+
+function removePendingShareAction(action: PendingShareAction) {
+  if (action.cleanupTimer) clearTimeout(action.cleanupTimer);
+  const index = pendingShareActions.indexOf(action);
+  if (index !== -1) pendingShareActions.splice(index, 1);
+}
 
 async function notify(requestBody: unknown) {
   try {
@@ -112,15 +133,21 @@ async function notify(requestBody: unknown) {
 appEmbed.on(EmbedEvent.Share, async (payload) => {
   if (payload?.status !== "end" || !payload.data?.object) return;
   const sharedObject = payload.data.object;
-  if (!SUPPORTED_SHARE_OBJECT_TYPES.has(sharedObject.type)) return;
-  const pendingShare = pendingShareByObjectId.get(sharedObject.id);
-  if (pendingShare) clearTimeout(pendingShare.cleanupTimer);
-  pendingShareByObjectId.delete(sharedObject.id);
-  await notify({
-    ...payload.data,
-    orgId: currentOrgId,
-    permissionsBefore: pendingShare?.permissionsBefore ?? null,
-  });
+  if (!SUPPORTED_SHARE_EVENT_OBJECT_TYPES.has(sharedObject.type)) return;
+  const action = pendingShareActions.find(
+    (pending) => pending.objects.some((object) => object.id === sharedObject.id),
+  );
+  if (!action) return;
+
+  removePendingShareAction(action);
+  // The intercepted request has one recipient-permission list for all its objects.
+  const event = payload.data as ShareEventData;
+  const shares = action.objects.map((object) => ({
+    ...event,
+    object,
+    permissionsBefore: action.permissionsBeforeByObjectId[object.id] ?? null,
+  }));
+  await notify({ shares, orgId: action.orgId });
 });
 
 appEmbed.render();

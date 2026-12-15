@@ -10,7 +10,7 @@ questions:
 
 # Custom share emails
 
-When a user shares a Liveboard, Answer or Collection in embedded ThoughtSpot, this example sends the emails yourself: from your own mail server, with your own branding and wording. Each person whose access changed gets a **"shared with you"** email, and each person whose access was removed gets an **"access revoked"** email.
+When a user shares Liveboards, Answers or Collections in embedded ThoughtSpot, this example sends the emails yourself: from your own mail server, with your own branding and wording. Each recipient gets one **"shared with you"** email listing all objects whose access changed, and one **"access revoked"** email listing any objects whose access was removed.
 
 ## Limitations
 
@@ -25,19 +25,25 @@ User clicks Share and saves
    ▼
 STEP 1 — the page holds that call  (interceptUrls + EmbedEvent.ApiIntercept)
    │  POST /api/share-precheck  { objects, permissions, orgId }
-   │  the server reads who had what access BEFORE the share (fetch-permissions)
+   │  the server reads who had what access BEFORE the share for every object
    ▼
 The page releases the call unchanged (execute: true) → ThoughtSpot saves the share
    ▼
 STEP 2 — EmbedEvent.Share "end"
-   │  POST /api/share-notify  { object, actor, recipients, orgId, permissionsBefore }
-   │  the server compares before and after, expands groups to their users,
-   │  and emails only the people whose access changed
+   │  the page sends one /api/share-notify request with one entry per object
+   │  the server checks each object's before-share permissions, expands groups,
+   │  and groups each recipient's changed objects into an email table
    ▼
 "shared with you" / "access revoked" emails in their inbox
 ```
 
 The Share call still goes to ThoughtSpot: the page only holds it long enough to read the permissions before the share is saved.
+
+The intercepted Share request contains one recipient-permission list for all its objects. When the Share operation succeeds, this example uses that event's actor and recipients for each object, along with that object's own before-share permissions. This relies on the internal Prism operation behaving as one successful action for the full object list.
+
+The Prism request names Liveboards and Answers `PINBOARD_ANSWER_BOOK` and `QUESTION_ANSWER_BOOK`; `EmbedEvent.Share` names them `LIVEBOARD` and `ANSWER`. Collections use `FOLDER` in both.
+
+For a share action containing multiple objects, each recipient's email includes a table with the object type, name and access level for every changed object. Revoked objects are listed in a separate email.
 
 Who gets an email:
 
@@ -55,14 +61,14 @@ Each share makes several REST API calls from your server, and some of them repea
 
 | API | When | How many times per share |
 | --- | --- | --- |
-| `POST /api/rest/2.0/security/metadata/fetch-permissions` | Step 1: access before the share | 1 |
-| `POST /api/rest/2.0/security/metadata/fetch-permissions` | Step 2: check that revoked users really lost access | 1 if anyone lost access |
+| `POST /api/rest/2.0/security/metadata/fetch-permissions` | Step 1: access before the share | 1 per object |
+| `POST /api/rest/2.0/security/metadata/fetch-permissions` | Step 2: check that revoked users really lost access | 1 per object if anyone lost access |
 | `POST /api/rest/2.0/groups/search` | Step 2: members of each group whose access changed | **1 per group, plus 1 per sub-group** |
 | `POST /api/rest/2.0/users/search` | Step 2: email and name of each user who gets an email, plus the sharer | **1 per user** |
 | `POST /api/rest/2.0/metadata/search` | Step 2: the object's name | 1 |
 | `POST /api/rest/2.0/auth/token/full` | Service user token | 1 when there is no cached token or it is about to expire |
 
-So sharing with one group of 200 users makes over 200 `users/search` calls at once. ThoughtSpot rate-limits REST API calls, so large shares, or many shares at the same time, can get `429 Too Many Requests` errors. When a lookup fails, that person gets no email. The share itself still succeeds, because it's saved by ThoughtSpot, not by this server.
+These counts apply per object. Sharing with one group of 200 users makes over 200 `users/search` calls at once for each object. ThoughtSpot rate-limits REST API calls, so large shares, or many shares at the same time, can get `429 Too Many Requests` errors. When a lookup fails, that person gets no email. The share itself still succeeds, because it's saved by ThoughtSpot, not by this server.
 
 For production, spread out the calls:
 
@@ -72,30 +78,29 @@ For production, spread out the calls:
 
 ## Key Usage
 
-The page ([src/main.ts](./src/main.ts)):
+The page ([src/main.ts](./src/main.ts)) sends one notification entry per object in the successful Share action. For example, sharing two Answers produces a request shaped like:
 
-```ts
-import { AppEmbed, EmbedEvent } from "@thoughtspot/visual-embed-sdk";
-
-const appEmbed = new AppEmbed("#embed", {
-  interceptUrls: ["/prism/?op=Share"], // hold the Share call so you can look first
-});
-
-// STEP 1: read the permissions before ThoughtSpot saves the share, then let it through
-appEmbed.on(EmbedEvent.ApiIntercept, async (payload, responder) => {
-  const { objects, permissions } = payload.init.body.variables;
-  const { objectId, permissionsBefore } = await postJson("/api/share-precheck", { objects, permissions, orgId });
-  permissionsBeforeByObjectId.set(objectId, permissionsBefore);
-  responder({ data: { execute: true } });
-});
-
-// STEP 2: the share was saved, send the emails
-appEmbed.on(EmbedEvent.Share, async (payload) => {
-  if (payload.status !== "end") return;
-  const permissionsBefore = permissionsBeforeByObjectId.get(payload.data.object.id);
-  await postJson("/api/share-notify", { ...payload.data, orgId, permissionsBefore });
-});
+```json
+{
+  "orgId": 1,
+  "shares": [
+    {
+      "object": { "id": "answer-1", "type": "ANSWER" },
+      "actor": { "userId": "sharer-id", "userName": "Alex" },
+      "recipients": [{ "id": "recipient-id", "type": "USER", "permission": "READ_ONLY" }],
+      "permissionsBefore": { "recipient-id": "NO_ACCESS" }
+    },
+    {
+      "object": { "id": "answer-2", "type": "ANSWER" },
+      "actor": { "userId": "sharer-id", "userName": "Alex" },
+      "recipients": [{ "id": "recipient-id", "type": "USER", "permission": "READ_ONLY" }],
+      "permissionsBefore": { "recipient-id": "READ_ONLY" }
+    }
+  ]
+}
 ```
+
+The server ([api/handlers/share.ts](./api/handlers/share.ts)) processes each entry and groups the changed objects by recipient before building the email table.
 
 The server ([api/thoughtspot-api.ts](./api/thoughtspot-api.ts)):
 

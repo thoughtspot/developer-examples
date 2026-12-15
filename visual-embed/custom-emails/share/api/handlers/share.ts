@@ -2,8 +2,8 @@ import { RequestHandler } from "express";
 import nodemailer from "nodemailer";
 import { writeFileSync } from "fs";
 import { THOUGHTSPOT_HOST } from "../constants";
-import { buildSharedEmail, buildRevokedEmail } from "../email-template";
-import { fetchPermissionsBeforeShare, resolveEmailRecipients } from "../share-rules";
+import { buildSharedEmail, buildRevokedEmail, SharedEmailObject } from "../email-template";
+import { fetchPermissionsBeforeShare, PermissionsBefore, resolveEmailRecipients, ShareRecipient } from "../share-rules";
 import { normalizeObjectType } from "../thoughtspot-api";
 
 // Your own mail server, e.g. smtps://user:password@smtp.example.com:465
@@ -17,70 +17,112 @@ const OBJECT_LINK_PATHS: Record<string, (objectId: string) => string> = {
   FOLDER: (objectId) => `/#/collections/${objectId}`, // FOLDER = Collection
 };
 
+interface ShareEventData {
+  object: { id: string; type: string };
+  actor?: { userId?: string; userName?: string };
+  recipients: ShareRecipient[];
+  permissionsBefore: PermissionsBefore;
+}
+
+interface RecipientEmail {
+  email: string;
+  name: string;
+  objects: SharedEmailObject[];
+  sharerName: string;
+  sharerEmail?: string;
+}
+
 /**
  * STEP 1 — POST /api/share-precheck
  * Called by the page while the Share request is held, so ThoughtSpot hasn't saved it yet.
  * Body:     the Share request's variables { objects, permissions } + orgId
- * Response: { objectId, permissionsBefore: { principalId: permission } }
- *           (permissionsBefore = null if it failed; the share still goes through)
+ * Response: { permissionsBeforeByObjectId: { [objectId]: { principalId: permission } } }
  */
 export const sharePrecheck: RequestHandler = async (req, res) => {
   const { objects, permissions, orgId } = req.body || {};
-  const sharedObject = objects?.[0];
+  if (!Array.isArray(objects) || objects.length === 0 || !Array.isArray(permissions)) {
+    return res.status(400).json({ error: "objects and permissions must be non-empty arrays" });
+  }
+
   try {
-    const permissionsBefore = await fetchPermissionsBeforeShare({
-      objectId: sharedObject.id,
-      principalIds: (permissions || []).map((permission: { entityId: string }) => permission.entityId),
-      orgId,
-    });
-    res.json({ objectId: sharedObject.id, permissionsBefore });
+    const principalIds = permissions
+      .map((permission: { entityId?: string }) => permission.entityId)
+      .filter((entityId: string | undefined): entityId is string => Boolean(entityId));
+    const entries: [string, PermissionsBefore][] = [];
+    for (const sharedObject of objects as { id?: string }[]) {
+      if (!sharedObject?.id) throw new Error("Every shared object must have an id");
+      const permissionsBefore = await fetchPermissionsBeforeShare({
+        objectId: sharedObject.id,
+        principalIds,
+        orgId,
+      });
+      entries.push([sharedObject.id, permissionsBefore]);
+    }
+    res.json({ permissionsBeforeByObjectId: Object.fromEntries(entries) });
   } catch (error: any) {
     console.error("[share] precheck failed:", error.message);
-    res.json({ objectId: sharedObject?.id, permissionsBefore: null });
+    res.status(500).json({ error: "Could not read permissions before sharing" });
   }
 };
 
 /**
  * STEP 2 — POST /api/share-notify
  * Called by the page on EmbedEvent.Share "end", after ThoughtSpot saved the share.
- * Body:     the Share event payload { object, actor, recipients } + orgId + permissionsBefore
+ * Body:     { shares: ShareEventData[], orgId }
  * Response: { sharedEmails: [emails], revokedEmails: [emails] }
  */
 export const shareNotify: RequestHandler = async (req, res) => {
-  const { object, actor, recipients, orgId, permissionsBefore } = req.body || {};
-  const sharedObject = object && { id: object.id, type: normalizeObjectType(object.type) };
+  const { shares, orgId } = req.body || {};
+  if (!Array.isArray(shares) || shares.length === 0) {
+    return res.status(400).json({ error: "shares must be a non-empty array" });
+  }
+
   try {
-    const { sharedRecipients, revokedRecipients, sharer, objectName, objectLabel } = await resolveEmailRecipients({
-      sharedObject,
-      actor,
-      recipients,
-      orgId,
-      permissionsBefore,
-    });
+    const sharedByEmail = new Map<string, RecipientEmail>();
+    const revokedByEmail = new Map<string, RecipientEmail>();
 
-    const commonEmailFields = {
-      sharerName: sharer?.display_name || actor?.userName || "Someone",
-      sharerEmail: sharer?.email ?? undefined,
-      objectLabel,
-      objectName,
-    };
-    const objectLinkPath = OBJECT_LINK_PATHS[sharedObject.type]?.(sharedObject.id);
-    const objectLink = objectLinkPath ? `${THOUGHTSPOT_HOST}${objectLinkPath}` : null;
+    for (const share of shares as ShareEventData[]) {
+      if (!share?.object?.id || !Array.isArray(share.recipients)) {
+        return res.status(400).json({ error: "Each share must include an object and recipients array" });
+      }
+      if (!share.permissionsBefore) {
+        console.warn(`[share] skipping ${share.object.id}: before-share permissions are unavailable`);
+        continue;
+      }
 
-    // Send all emails; one failure does not stop the others
-    const sharedEmails = await sendEmailToEach(sharedRecipients, (recipient) =>
-      buildSharedEmail({
-        ...commonEmailFields,
-        recipientName: recipient.name,
-        accessLevel: recipient.permission === "MODIFY" ? "edit" : "view",
-        objectLink,
-      }),
-      commonEmailFields.sharerEmail,
-    );
-    const revokedEmails = await sendEmailToEach(revokedRecipients, (recipient) =>
-      buildRevokedEmail({ ...commonEmailFields, recipientName: recipient.name }),
-      commonEmailFields.sharerEmail,
-    );
+      const sharedObject = { id: share.object.id, type: normalizeObjectType(share.object.type) };
+      const { sharedRecipients, revokedRecipients, sharer, objectName, objectLabel } = await resolveEmailRecipients({
+        sharedObject,
+        actor: share.actor,
+        recipients: share.recipients,
+        orgId,
+        permissionsBefore: share.permissionsBefore,
+      });
+      const objectLinkPath = OBJECT_LINK_PATHS[sharedObject.type]?.(sharedObject.id);
+      const objectLink = objectLinkPath ? `${THOUGHTSPOT_HOST}${objectLinkPath}` : null;
+      const sharerName = sharer?.display_name || share.actor?.userName || "Someone";
+      const sharerEmail = sharer?.email ?? undefined;
+      const emailObject = (access: SharedEmailObject["access"]): SharedEmailObject => ({
+        id: sharedObject.id,
+        objectLabel,
+        objectName,
+        access,
+        objectLink: access === "revoked" ? null : objectLink,
+      });
+
+      for (const recipient of sharedRecipients) {
+        addObjectToEmail(sharedByEmail, recipient.email, recipient.name, sharerName, sharerEmail, emailObject(
+          recipient.permission === "MODIFY" ? "edit" : "view",
+        ));
+      }
+      for (const recipient of revokedRecipients) {
+        addObjectToEmail(revokedByEmail, recipient.email, recipient.name, sharerName, sharerEmail, emailObject("revoked"));
+      }
+    }
+
+    // Send one grouped email per recipient; one failure does not stop the others.
+    const sharedEmails = await sendEmailToEach([...sharedByEmail.values()], buildSharedEmail);
+    const revokedEmails = await sendEmailToEach([...revokedByEmail.values()], buildRevokedEmail);
 
     res.json({ sharedEmails, revokedEmails });
   } catch (error: any) {
@@ -88,6 +130,28 @@ export const shareNotify: RequestHandler = async (req, res) => {
     res.status(500).json({ error: error.message });
   }
 };
+
+function addObjectToEmail(
+  recipients: Map<string, RecipientEmail>,
+  email: string,
+  name: string,
+  sharerName: string,
+  sharerEmail: string | undefined,
+  object: SharedEmailObject,
+) {
+  const key = email.toLowerCase();
+  let recipient = recipients.get(key);
+  if (!recipient) {
+    recipient = { email, name, objects: [], sharerName, sharerEmail };
+    recipients.set(key, recipient);
+  }
+  const existingObject = recipient.objects.find((item) => item.id === object.id);
+  if (existingObject) {
+    Object.assign(existingObject, object);
+  } else {
+    recipient.objects.push(object);
+  }
+}
 
 /** Sends one email per recipient and returns the addresses that were sent. */
 async function sendEmailToEach<T extends { email: string }>(
