@@ -98,7 +98,7 @@ export function App() {
     const [path, body] = request(mode, selection);
     const note =
       mode !== "tml" && selection.formulas.length
-        ? "Ad-hoc formulas are ignored here: query_string cannot define them. Use Get SQL from Answer TML."
+        ? "Ad-hoc formulas are ignored here: query_string cannot define them. Use sql/fetch with Answer TML."
         : undefined;
     setResult({ path, body, note, loading: true });
     try {
@@ -248,10 +248,10 @@ export function App() {
 
           <div className="actions">
             <button className="btn-filled" onClick={() => run("tml")}>
-              Get SQL from Answer TML
+              sql/fetch with Answer TML
             </button>
-            <button onClick={() => run("model")}>Get SQL from data source + runtime overrides</button>
-            <button onClick={() => run("searchdata")}>Run searchdata + include_sql_query</button>
+            <button onClick={() => run("model")}>sql/fetch with data source + runtime overrides</button>
+            <button onClick={() => run("searchdata")}>searchdata with include_sql_query</button>
           </div>
 
           {result && <ResultCard result={result} />}

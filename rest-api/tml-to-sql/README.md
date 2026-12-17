@@ -71,7 +71,7 @@ Ad-hoc formulas work only with Answer TML in `/metadata/sql/fetch`. A `query_str
 1. Select a data source. The column list and the parameter list load from its TML.
 2. Select one or more columns.
 3. Optional: add filters, parameters and formulas. The Answer TML panel updates for each change.
-4. Click **Get SQL from Answer TML**, **Get SQL from data source + runtime overrides** or **Run searchdata + include_sql_query**.
+4. Click **sql/fetch with Answer TML**, **sql/fetch with data source + runtime overrides** or **searchdata with include_sql_query**.
 
 ## File structure
 
