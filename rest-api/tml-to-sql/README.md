@@ -18,14 +18,14 @@ This example shows how a custom UI gets the SQL that ThoughtSpot generates, with
 3. Filters
 4. Parameters
 
-The example converts the selection to Answer TML and sends it to `POST /api/rest/2.0/metadata/sql/tml`. The full conversion is in [src/tml.ts](./src/tml.ts), about 80 lines. The page also shows this file.
+The example converts the selection to Answer TML and sends it to `POST /api/rest/2.0/metadata/sql/fetch` in `metadata.tml`. The full conversion is in [src/tml.ts](./src/tml.ts), about 80 lines. The page also shows this file.
 
-You can compare the result with two other endpoints:
+You can compare the result with two other requests:
 
-- `POST /metadata/sql/model`: the same search, with the filters as `runtime_filter` and the parameters as `runtime_param_override`. It returns the SQL only.
-- `POST /searchdata` with `include_sql: true`: it runs the search and returns the rows and the SQL.
+- `POST /metadata/sql/fetch` with `metadata.type` set to `LOGICAL_TABLE`: the same search, with the filters as `runtime_filter` and the parameters as `runtime_param_override`. It returns the SQL only.
+- `POST /searchdata` with `include_sql_query: true`: it runs the search and returns the rows and the SQL.
 
-All three endpoints return the same SQL for the same selection. `searchdata` adds `LIMIT` and `OFFSET` for the page of rows.
+All three requests return the same SQL for the same selection. `searchdata` adds `LIMIT` and `OFFSET` for the page of rows.
 
 Requires ThoughtSpot 27.1.0.cl or later.
 
@@ -41,10 +41,10 @@ const answerTml = {
   },
 };
 
-const response = await fetch(`${THOUGHTSPOT_HOST}/api/rest/2.0/metadata/sql/tml`, {
+const response = await fetch(`${THOUGHTSPOT_HOST}/api/rest/2.0/metadata/sql/fetch`, {
   method: "POST",
   headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-  body: JSON.stringify({ answer_tml: JSON.stringify(answerTml) }),
+  body: JSON.stringify({ metadata: { type: "ANSWER", tml: JSON.stringify(answerTml) } }),
 });
 const { sql_queries } = await response.json();
 console.log(sql_queries[0].sql_query);
@@ -64,14 +64,14 @@ The column, parameter and formula lists come from the data source TML (`POST /me
 
 A parameter changes the SQL only when a selected column or formula uses it. The UI tags model formulas that use a parameter, and shows a hint when a parameter is not used.
 
-Ad-hoc formulas work only with `/metadata/sql/tml`. A `query_string` cannot define a formula.
+Ad-hoc formulas work only with Answer TML in `/metadata/sql/fetch`. A `query_string` cannot define a formula.
 
 ## How to use the demo
 
 1. Select a data source. The column list and the parameter list load from its TML.
 2. Select one or more columns.
 3. Optional: add filters, parameters and formulas. The Answer TML panel updates for each change.
-4. Click **Get SQL from TML**, **Get SQL from model + runtime overrides** or **Run searchdata + include_sql**.
+4. Click **Get SQL from Answer TML**, **Get SQL from data source + runtime overrides** or **Run searchdata + include_sql_query**.
 
 ## File structure
 

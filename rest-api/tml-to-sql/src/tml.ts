@@ -1,5 +1,5 @@
-// Everything needed to turn the dropdown selection into Answer TML (for /metadata/sql/tml)
-// or into runtime overrides (for /metadata/sql/model and /searchdata).
+// Everything needed to turn the dropdown selection into Answer TML (for /metadata/sql/fetch with tml)
+// or into runtime overrides (for /metadata/sql/fetch with LOGICAL_TABLE, and /searchdata).
 
 export type FilterOp =
   | "EQ"

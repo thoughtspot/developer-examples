@@ -24,14 +24,18 @@ interface Result {
 }
 
 function request(mode: Mode, sel: Selection): [string, unknown] {
-  if (mode === "tml") return ["/metadata/sql/tml", { answer_tml: JSON.stringify(toAnswerTml(sel)) }];
-  const body = {
-    query_string: toSearchQuery(sel.columns),
-    logical_table_identifier: sel.dataSource.id,
-    ...toRuntimeOverrides(sel),
-  };
-  if (mode === "model") return ["/metadata/sql/model", body];
-  return ["/searchdata", { ...body, include_sql: true, record_size: 20 }];
+  if (mode === "tml") return ["/metadata/sql/fetch", { metadata: { type: "ANSWER", tml: JSON.stringify(toAnswerTml(sel)) } }];
+  const query_string = toSearchQuery(sel.columns);
+  const overrides = toRuntimeOverrides(sel);
+  if (mode === "model")
+    return [
+      "/metadata/sql/fetch",
+      { metadata: { type: "LOGICAL_TABLE", identifier: sel.dataSource.id }, query_string, ...overrides },
+    ];
+  return [
+    "/searchdata",
+    { query_string, logical_table_identifier: sel.dataSource.id, ...overrides, include_sql_query: true, record_size: 20 },
+  ];
 }
 
 const errorText = (err: unknown) =>
@@ -94,7 +98,7 @@ export function App() {
     const [path, body] = request(mode, selection);
     const note =
       mode !== "tml" && selection.formulas.length
-        ? "Ad-hoc formulas are ignored here: query_string cannot define them. Use Get SQL from TML."
+        ? "Ad-hoc formulas are ignored here: query_string cannot define them. Use Get SQL from Answer TML."
         : undefined;
     setResult({ path, body, note, loading: true });
     try {
@@ -230,7 +234,7 @@ export function App() {
         <div>
           <div className="card">
             <div className="result-head">
-              <h4>Answer TML (sent to /metadata/sql/tml)</h4>
+              <h4>Answer TML (sent to /metadata/sql/fetch)</h4>
               <button className="btn-text" onClick={() => navigator.clipboard.writeText(tml)}>
                 Copy
               </button>
@@ -244,10 +248,10 @@ export function App() {
 
           <div className="actions">
             <button className="btn-filled" onClick={() => run("tml")}>
-              Get SQL from TML
+              Get SQL from Answer TML
             </button>
-            <button onClick={() => run("model")}>Get SQL from model + runtime overrides</button>
-            <button onClick={() => run("searchdata")}>Run searchdata + include_sql</button>
+            <button onClick={() => run("model")}>Get SQL from data source + runtime overrides</button>
+            <button onClick={() => run("searchdata")}>Run searchdata + include_sql_query</button>
           </div>
 
           {result && <ResultCard result={result} />}
