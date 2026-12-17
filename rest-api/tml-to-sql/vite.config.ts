@@ -27,9 +27,6 @@ const tokenEndpoint = (host: string, username: string, password: string): Plugin
 
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), "THOUGHTSPOT_");
-  const allowSelfSigned = env.THOUGHTSPOT_ALLOW_SELF_SIGNED === "true";
-  // Dev server only: lets the /token request reach clusters with self-signed certificates.
-  if (allowSelfSigned) process.env.NODE_TLS_REJECT_UNAUTHORIZED = "0";
   return {
     plugins: [
       react(),
@@ -38,7 +35,7 @@ export default defineConfig(({ mode }) => {
     server: {
       // Same-origin REST calls: no CORS allow-list entry needed on the cluster.
       proxy: {
-        "/api/rest": { target: env.THOUGHTSPOT_HOST, changeOrigin: true, secure: !allowSelfSigned },
+        "/api/rest": { target: env.THOUGHTSPOT_HOST, changeOrigin: true },
       },
     },
   };

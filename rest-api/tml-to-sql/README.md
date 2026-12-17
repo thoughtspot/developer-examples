@@ -102,8 +102,6 @@ Copy `.env.example` to `.env`, then set these values. You can also use `.env.loc
 THOUGHTSPOT_HOST=https://your-instance.thoughtspot.cloud
 THOUGHTSPOT_USERNAME=your-username
 THOUGHTSPOT_PASSWORD=your-password
-# Optional. Set to true only for a test cluster with a self-signed certificate.
-THOUGHTSPOT_ALLOW_SELF_SIGNED=false
 ```
 
 The user must have permission to create Answers and access to the data sources.
