@@ -77,7 +77,7 @@ Ad-hoc formulas work only with `/metadata/sql/tml`. A `query_string` cannot defi
 
 ```
 rest-api/tml-to-sql/
-├── .env               # Cluster URL and service account (used by the dev server only)
+├── .env.example       # Template for .env: cluster URL and service account (used by the dev server only)
 ├── vite.config.ts     # /token endpoint and /api/rest proxy for local development
 └── src/
     ├── tml.ts         # Selection -> Answer TML, search query and runtime overrides
@@ -96,7 +96,7 @@ In production, replace `/token` with your own backend. For example, use [trusted
 
 ## Environment variables
 
-Set these values in `.env`, or in `.env.local` to keep them out of git:
+Copy `.env.example` to `.env`, then set these values. You can also use `.env.local` to keep them out of git:
 
 ```
 THOUGHTSPOT_HOST=https://your-instance.thoughtspot.cloud
@@ -126,6 +126,10 @@ Open in [StackBlitz](https://stackblitz.com/github/thoughtspot/developer-example
 $ git clone https://github.com/thoughtspot/developer-examples
 $ cd rest-api/tml-to-sql
 ```
+```
+$ cp .env.example .env
+```
+Set the values in `.env`. See [Environment variables](#environment-variables).
 ```
 $ npm i
 ```
