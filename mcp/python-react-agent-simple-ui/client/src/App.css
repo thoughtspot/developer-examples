@@ -536,6 +536,75 @@ body {
   border: none;
 }
 
+/* A file the Analytics Agent produced, with a download button */
+.file-card {
+  margin: 12px 0;
+  max-width: 360px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+  padding: 14px 16px;
+}
+
+.file-card-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.file-card-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+
+.file-card-download {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  flex-shrink: 0;
+  border: none;
+  border-radius: 50%;
+  background: var(--hover-strong);
+  color: var(--text);
+  cursor: pointer;
+}
+
+.file-card-download:hover:not(:disabled) {
+  background: var(--primary-light);
+  color: var(--primary);
+}
+
+.file-card-download:disabled {
+  cursor: progress;
+}
+
+.file-card-spinner {
+  width: 14px;
+  height: 14px;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: file-card-spin 0.8s linear infinite;
+}
+
+@keyframes file-card-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.file-card-error {
+  margin: 8px 0 0;
+  font-size: 13px;
+  color: var(--error);
+}
+
 /* "Show work" - the Analytics Agent's steps as a timeline, collapsed by default */
 .show-work {
   margin: 2px 0 14px;

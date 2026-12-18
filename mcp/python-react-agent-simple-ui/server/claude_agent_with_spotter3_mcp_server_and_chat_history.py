@@ -38,6 +38,7 @@ from spotter3_core import (
     valid_session_id,
     run_turn,
     server_token,
+    shown_files,
     sse_response,
 )
 
@@ -90,6 +91,8 @@ CREATE TABLE IF NOT EXISTS turns (
     content         TEXT NOT NULL DEFAULT '',
     answers         TEXT NOT NULL DEFAULT '[]',
     work            TEXT NOT NULL DEFAULT '[]',
+    -- Files the Analytics Agent produced, as download cards: [{file_id, file_name, file_type}].
+    files           TEXT NOT NULL DEFAULT '[]',
     created_at      TEXT NOT NULL,
     -- The session this reply's charts and Show work came from (assistant turns only).
     analytical_session_id TEXT,
@@ -133,6 +136,8 @@ def db_init() -> None:
         conn.execute("BEGIN")
         if "work" not in columns:
             conn.execute("ALTER TABLE turns ADD COLUMN work TEXT NOT NULL DEFAULT '[]'")
+        if "files" not in columns:
+            conn.execute("ALTER TABLE turns ADD COLUMN files TEXT NOT NULL DEFAULT '[]'")
         if "ts_message_counts" not in columns:
             conn.execute("ALTER TABLE turns ADD COLUMN ts_message_counts TEXT")
             if "ts_message_count" in columns:
@@ -220,18 +225,21 @@ def db_add_turn(
     work: list[dict] | None = None,
     analytical_session_id: str | None = None,
     ts_message_counts: dict[str, int] | None = None,
+    files: list[dict] | None = None,
 ) -> None:
     stamp = now_iso()
     with db() as conn:
         conn.execute(
-            "INSERT INTO turns (conversation_id, role, content, answers, work, created_at,"
-            " analytical_session_id, ts_message_counts) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO turns (conversation_id, role, content, answers, work, files,"
+            " created_at, analytical_session_id, ts_message_counts)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 conv_id,
                 role,
                 content,
                 json.dumps(storable_answers(answers)),
                 json.dumps(work or []),
+                json.dumps(files or []),
                 stamp,
                 analytical_session_id,
                 None if ts_message_counts is None else json.dumps(ts_message_counts),
@@ -310,7 +318,7 @@ def db_get_conversation(conv_id: str) -> dict | None:
         if not row:
             return None
         turns = conn.execute(
-            "SELECT role, content, answers, work, created_at, analytical_session_id,"
+            "SELECT role, content, answers, work, files, created_at, analytical_session_id,"
             " ts_message_counts FROM turns"
             " WHERE conversation_id = ? ORDER BY id",
             (conv_id,),
@@ -324,6 +332,7 @@ def db_get_conversation(conv_id: str) -> dict | None:
                 "content": turn["content"],
                 "answers": storable_answers(json.loads(turn["answers"] or "[]")),
                 "work": json.loads(turn["work"] or "[]"),
+                "files": json.loads(turn["files"] or "[]"),
                 "created_at": turn["created_at"],
                 "analytical_session_id": turn["analytical_session_id"],
                 "ts_message_counts": parse_message_counts(turn["ts_message_counts"]),
@@ -355,6 +364,34 @@ def db_get_session_ids(conv_id: str) -> tuple[str | None, set[str]]:
     if current:
         sessions.add(current)
     return current, sessions
+
+
+def file_ids(files_json: str | None) -> set[str]:
+    """The file ids in a turn's stored download cards."""
+    try:
+        items = json.loads(files_json or "[]")
+    except ValueError:
+        return set()
+    return {
+        item["file_id"]
+        for item in items if isinstance(item, dict) and isinstance(item.get("file_id"), str)
+    }
+
+
+def db_stored_file_ids(conv_id: str | None = None) -> set[str]:
+    """Every file id a stored chat showed as a card: one chat's, or all of them."""
+    query = "SELECT files FROM turns WHERE files != '[]'"
+    params: tuple = ()
+    if conv_id is not None:
+        query += " AND conversation_id = ?"
+        params = (conv_id,)
+    with db() as conn:
+        return set().union(*(file_ids(row["files"]) for row in conn.execute(query, params)))
+
+
+# Cards in stored chats stay downloadable across a restart, even in a chat that is still
+# open in the browser and is never reloaded.
+shown_files.update(db_stored_file_ids())
 
 
 def db_delete_conversation(conv_id: str) -> bool:
@@ -397,6 +434,7 @@ class StreamRecorder:
         self.queue = queue
         self.text_parts: list[str] = []
         self.answers: list[dict] = []
+        self.files: list[dict] = []  # download cards
         self.work: list[dict] = []  # the Analytics Agent's steps, for "Show work"
         # The session this reply's charts and Show work queries came from.
         self.session_id: str | None = None
@@ -419,6 +457,8 @@ class StreamRecorder:
             self.answers.append({"analytical_session_id": event.get("analytical_session_id")})
         elif kind == "work":
             append_work(self.work, event)
+        elif kind == "file":
+            self.files.append({k: event.get(k) for k in ("file_id", "file_name", "file_type")})
         if kind in ("answer", "work") and event.get("analytical_session_id"):
             self.session_id = event["analytical_session_id"]
         self.queue.put_nowait(event)
@@ -454,7 +494,13 @@ async def persist_turn(conv_id: str, recorder: StreamRecorder, history: list | N
     stored even if all it did was ask ThoughtSpot a question: that question is a message
     in the session, and later replies are numbered after it.
     """
-    if recorder.text or recorder.answers or recorder.work or recorder.message_counts:
+    if (
+        recorder.text
+        or recorder.answers
+        or recorder.files
+        or recorder.work
+        or recorder.message_counts
+    ):
         # The session a reply's charts came from; else the one it asked; else the chat's
         # current one (a reply that asked nothing - its counts say 0 either way).
         session_id = (
@@ -471,6 +517,7 @@ async def persist_turn(conv_id: str, recorder: StreamRecorder, history: list | N
             recorder.work,
             session_id,
             dict(recorder.message_counts),
+            recorder.files,
         )
     if history is not None:
         await asyncio.to_thread(
@@ -762,6 +809,13 @@ async def get_conversation(conv_id: str):
     conversation = await asyncio.to_thread(db_get_conversation, conv_id)
     if not conversation:
         raise HTTPException(status_code=404, detail="Conversation not found")
+    # The reopened chat shows these files' cards again, so they may be downloaded.
+    for turn in conversation["turns"]:
+        shown_files.update(
+            item["file_id"]
+            for item in turn.get("files") or []
+            if isinstance(item, dict) and item.get("file_id")
+        )
 
     # Each session the chat's replies or charts came from, read once and in parallel.
     session_ids: dict[str, None] = {}
@@ -818,7 +872,11 @@ async def rename_conversation(conv_id: str, request: RenameRequest):
 
 @app.delete("/api/conversations/{conv_id}")
 async def delete_conversation(conv_id: str):
+    stored_files = await asyncio.to_thread(db_stored_file_ids, conv_id)
     if not await asyncio.to_thread(db_delete_conversation, conv_id):
         raise HTTPException(status_code=404, detail="Conversation not found")
     forget_conversation(conv_id)
+    # A deleted chat's files can no longer be downloaded. No other chat shows them: a
+    # file belongs to the analytical session that made it, and each chat has its own.
+    shown_files.difference_update(stored_files)
     return {"status": "deleted"}
