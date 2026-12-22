@@ -1291,13 +1291,14 @@ async def stream_download(link: str, name: str, token: str | None = None) -> Str
     """Pass a `get_file` download link through to the browser as it arrives.
 
     The link works once and needs no credentials, so it is followed here rather than
-    handed to the browser: the browser only ever talks to this app.
+    handed to the browser: the browser only ever talks to this app. Only a POST to the
+    link returns the file; a GET returns a page with a Download button.
     """
     # A read timeout between chunks, so a stalled download doesn't hold the connection
     # forever. It bounds the gap between chunks, not the whole download.
     client = httpx2.AsyncClient(timeout=httpx2.Timeout(30.0, read=60.0), follow_redirects=False)
     try:
-        upstream = await client.send(client.build_request("GET", link), stream=True)
+        upstream = await client.send(client.build_request("POST", link), stream=True)
     except httpx2.HTTPError as exc:
         await client.aclose()
         # Not the exception text: it can include the link, which is a credential.
