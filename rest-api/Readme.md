@@ -14,4 +14,4 @@
 6. [Org inactive users cleanup](./ts-org-inactive-users-cleanup/)
 7. [TML to SQL](./tml-to-sql/)
 8. [Liveboard schedule webhook](./liveboard-schedule-webhook/)
-9. [Multi-Org token](./multi-org-token/)
+9. [Org-scope token](./org-scope-token/)

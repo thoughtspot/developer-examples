@@ -36,7 +36,7 @@ async function main() {
   console.log("1. Get one token for specific Orgs");
   const { token, scope } = await getToken({ org_scope: "SPECIFIC_ORGS", org_identifiers: orgIdentifiers });
   const orgs = scope.org_ids;
-  if (!orgs?.length) throw new Error("The token response has no scope.org_ids. Check that multi-Org tokens are enabled.");
+  if (!orgs?.length) throw new Error("The token response has no scope.org_ids. Check that Org-scope tokens are enabled.");
   console.log(`   Authorized Orgs: ${orgs.map(label).join(", ")}`);
 
   console.log("2. Use the same token in each Org");

@@ -8,11 +8,11 @@ questions:
   - What is the difference between SPECIFIC_ORGS and ALL_MEMBER_ORGS?
 -->
 
-# multi-org-token
+# org-scope-token
 
 Call REST API v2 in several Orgs with one token. You set the Orgs that the token covers when you request it, then choose one Org for each request with the `X-Org-Selector` header.
 
-Multi-Org tokens are in Beta from ThoughtSpot 26.10.0.cl and are disabled by default. To enable them, contact ThoughtSpot Support.
+Org-scope tokens are in Beta from ThoughtSpot 26.10.0.cl and are disabled by default. To enable them, contact ThoughtSpot Support.
 
 ## Key usage
 
@@ -28,20 +28,20 @@ await callApi(token, "/auth/session/user", { org: "Org-Sales" });
 
 `getToken` sends the scope to `POST /api/rest/2.0/auth/token/full`. `callApi` sends `org` as `X-Org-Selector`. Both are in [src/thoughtspot.ts](./src/thoughtspot.ts), and the steps of the demo are in [src/index.ts](./src/index.ts).
 
-- Send `X-Org-Selector` with every request that uses a multi-Org token. The header applies to one request only.
+- Send `X-Org-Selector` with every request that uses an Org-scope token. The header applies to one request only.
 - Set the header to an Org ID or to the exact, case-sensitive Org name.
 - To cover every Org that the user can access without listing them, request the token with `{ org_scope: "ALL_MEMBER_ORGS" }`.
 - The header does not grant access. If the token does not cover the Org, ThoughtSpot returns 400 or 403, depending on the release. You can keep using the token for the Orgs that it covers.
 - Do not send the header together with `org_identifiers` in the request body. ThoughtSpot returns 400.
-- For a token that is not a multi-Org token, ThoughtSpot ignores the header.
+- For a token that is not an Org-scope token, ThoughtSpot ignores the header.
 
 ## Demo
 
-Open in [StackBlitz](https://stackblitz.com/github/thoughtspot/developer-examples/tree/main/rest-api/multi-org-token) to read the code. Run the example locally, because it needs administrator credentials.
+Open in [StackBlitz](https://stackblitz.com/github/thoughtspot/developer-examples/tree/main/rest-api/org-scope-token) to read the code. Run the example locally, because it needs administrator credentials.
 
 ## Documentation
 
-- [Multi-Org tokens](https://developers.thoughtspot.com/docs/api-authv2#_multiorg_tokens_beta_betabackgroundbeta)
+- [Org-scope tokens](https://developers.thoughtspot.com/docs/api-authv2#_multiorg_tokens_beta_betabackgroundbeta)
 - [Per-request Org selection](https://developers.thoughtspot.com/docs/api-authv2#_perrequest_org_selection)
 - [REST API v2 changelog](https://developers.thoughtspot.com/docs/rest-v2-changelog)
 
@@ -51,7 +51,7 @@ You need Node.js 22 or later, and a ThoughtSpot user with cluster administration
 
 ```
 $ git clone https://github.com/thoughtspot/developer-examples
-$ cd developer-examples/rest-api/multi-org-token
+$ cd developer-examples/rest-api/org-scope-token
 $ cp .env.example .env
 ```
 
@@ -81,7 +81,7 @@ The script only reads data. The output looks like this, and the refusals in step
 
 If any other request fails, or if ThoughtSpot accepts a request that it should refuse, the script exits with a non-zero code.
 
-The example is a server-side script because only users with cluster administration privileges can request a multi-Org token. Keep the token on your server, and never send it to a browser.
+The example is a server-side script because only users with cluster administration privileges can request an Org-scope token. Keep the token on your server, and never send it to a browser.
 
 ### Technology labels
 
