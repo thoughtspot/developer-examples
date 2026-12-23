@@ -1,8 +1,8 @@
 """
-Shared core of the Claude + ThoughtSpot MCP server (Spotter 3 toolset) examples.
+Shared core of the Claude + ThoughtSpot MCP server examples (Spotter 3 or SpotterX).
 
-Both `claude_agent_with_spotter3_mcp_server.py` and
-`claude_agent_with_spotter3_mcp_server_and_chat_history.py` build on this module: token
+Both `claude_agent_with_spotter_mcp_server.py` and
+`claude_agent_with_spotter_mcp_server_and_chat_history.py` build on this module: token
 handling, the shared MCP session, the Claude tool loop and the SSE plumbing.
 
 Why client-side MCP: the ThoughtSpot MCP server's static-token endpoint needs custom
@@ -34,6 +34,7 @@ from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
 from contextlib import AsyncExitStack, asynccontextmanager
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlencode
 
 import anthropic
 import httpx2
@@ -87,8 +88,12 @@ if not TS_HOST:
 # `/token/*` is the static-bearer-token transport (`/bearer/*` is legacy and frozen on the
 # older v1 toolset). `latest` tracks the newest toolset, so a ThoughtSpot release can change
 # the tools and the update shape under this app - set TS_MCP_API_VERSION to a release date
-# (e.g. 2026-05-01) to pin it. Append `&enable-raw-session-updates=true` to TS_MCP_URL to
-# stream the Agent's own updates; both shapes are read (see "Session updates").
+# (e.g. 2026-05-01) to pin it. A `beta` version uses SpotterX on clusters that have it
+# enabled, and Spotter 3 otherwise; this app reads both the same way.
+#
+# Append `&enable-raw-session-updates=true` to TS_MCP_URL to stream the Agent's own updates
+# instead of the server's digested ones (see "Session updates"). Spotter 3 only: SpotterX's
+# raw updates are a different event format, which this app does not read.
 MCP_API_VERSION = os.getenv("TS_MCP_API_VERSION", "latest")
 MCP_URL = os.getenv(
     "TS_MCP_URL",
@@ -513,7 +518,7 @@ class McpTurn:
 
 
 # ── Tools and prompt ────────────────────────────────────────────────────────────
-# The Spotter 3 toolset: check_connectivity, search_objects (metadata only, never data),
+# The toolset (the same for Spotter 3 and SpotterX): check_connectivity, search_objects (metadata only, never data),
 # create_analysis_session, send_session_message, get_session_updates, create_dashboard.
 # `list_orgs` / `switch_org` are OAuth-only and never appear on `/token/*`.
 #
@@ -571,13 +576,8 @@ conversations: dict[str, list] = {}
 #
 # One chat can span several sessions: a session lives in the ThoughtSpot Org it was
 # created in, so after an Org switch the old one rejects new messages and the model opens
-# another. Each chart therefore records its own session (see `emit_update_events`).
+# another.
 analytical_sessions: dict[str, str] = {}
-
-# conv_id -> every session create_analysis_session returned for that conversation. Only
-# these are trusted as a chart's session: the session id in a poll's arguments comes from
-# the model, so a prompt could steer it at any id. Seeded from storage on reload.
-conversation_sessions: dict[str, set[str]] = {}
 
 # ThoughtSpot analytical session ids are short URL-safe tokens (e.g. "zKyqJc-l9FZb").
 SESSION_ID_PATTERN = re.compile(r"[A-Za-z0-9_-]{1,128}")
@@ -591,13 +591,6 @@ def forget_conversation(conv_id: str) -> None:
     """Drop every in-memory record of a conversation (it was deleted)."""
     conversations.pop(conv_id, None)
     analytical_sessions.pop(conv_id, None)
-    conversation_sessions.pop(conv_id, None)
-
-
-def trust_session(conv_id: str, session_id: Any) -> None:
-    """Record a session as belonging to a conversation (created by it, or stored for it)."""
-    if valid_session_id(session_id):
-        conversation_sessions.setdefault(conv_id, set()).add(session_id)
 
 
 def build_tools(mcp_tools: list) -> list[dict]:
@@ -646,7 +639,6 @@ def remember_session(conv_id: str, tool_name: str, text: str) -> None:
         return
     if not valid_session_id(session_id):
         return
-    trust_session(conv_id, session_id)
     if session_id != analytical_sessions.get(conv_id):
         analytical_sessions[conv_id] = session_id
         print(f"[MCP] conv {conv_id} -> analytical session {session_id}")
@@ -658,7 +650,7 @@ def result_text(result: Any) -> str:
 
 def tool_payload(result: Any) -> dict:
     """A tool result as JSON: `structured_content` when the tool declares an outputSchema
-    (all Spotter 3 tools do), otherwise the JSON in the text block."""
+    (all these tools do), otherwise the JSON in the text block."""
     structured = getattr(result, "structured_content", None)
     if isinstance(structured, dict):
         return structured
@@ -678,9 +670,14 @@ def tool_payload(result: Any) -> dict:
 #   progress          `step_notification`       `notification` (+ metadata.tool_title)
 #   thinking marker   `is_thinking: true`       `metadata.type == "thinking"`
 #   answer title      `answer_title`            `title`
-#   answer URL        `iframe_url`              absent - the ids to build it are in metadata
+#   answer URL        `iframe_url`              absent - built from metadata, see below
 #
-# The helpers below read either shape.
+# The helpers below read either shape. Raw updates are read in Spotter 3's shape only.
+#
+# An answer's `iframe_url` is stored and rendered as it is, for as long as the chat is
+# kept. Its session expires 8 hours after the answer is made, but the URL also names the
+# answer's conversation, message and creation time, so the Visual Embed SDK regenerates an
+# answer that old instead of rendering its expired session.
 
 TEXT_CHUNK_TYPES = ("text_chunk", "text-chunk")
 TEXT_TYPES = ("text", *TEXT_CHUNK_TYPES)
@@ -704,30 +701,40 @@ def update_text(update: dict) -> str:
     return (update.get("text") or metadata.get("tool_title") or metadata.get("title") or "").strip()
 
 
-def answer_frame_params(update: dict) -> dict | None:
-    """The ids that locate an answer, from a raw `answer` update.
+def build_answer_iframe_url(update: dict, session_id: str | None) -> str | None:
+    """The `iframe_url` for a raw `answer` update, in the format the MCP server gives
+    digested ones. Raw updates carry only the ids it is built from.
 
-    Raw mode has no rendered `iframe_url`, so the client builds one from these (the embed
-    route's hash params sessionId / genNo / acSessionId / acGenNo).
+    `tsmcpConvId` (the session the update was polled from), `tsmcpMessageId` and
+    `tsmcpCreatedAt` let the Visual Embed SDK regenerate the answer once its session has
+    expired. The URL is built once, when the update arrives, and stored as it is: rebuilding
+    it later would stamp an old answer with a new creation time.
     """
     metadata = update_metadata(update)
     if not metadata.get("session_id"):
         return None
-    return {
-        "session_id": metadata.get("session_id"),
-        "gen_no": metadata.get("gen_no"),
-        "ac_session_id": metadata.get("transaction_id"),
-        "ac_gen_no": metadata.get("generation_number"),
-    }
+    query = {"tsmcp": "true"}
+    if session_id:
+        query["tsmcpConvId"] = session_id
+        if update.get("id"):
+            query["tsmcpMessageId"] = update["id"]
+        query["tsmcpCreatedAt"] = str(int(time.time() * 1000))
+    route = urlencode(
+        {
+            "sessionId": metadata.get("session_id"),
+            "genNo": metadata.get("gen_no"),
+            "acSessionId": metadata.get("transaction_id"),
+            "acGenNo": metadata.get("generation_number"),
+        }
+    )
+    return f"{TS_HOST.rstrip('/')}/?{urlencode(query)}#/embed/conv-assist-answer?{route}"
 
 
-def answer_fields(update: dict) -> dict:
+def answer_fields(update: dict, session_id: str | None) -> dict:
     return {
         "title": update.get("answer_title") or update.get("title"),
         "query": update.get("answer_query") or update_metadata(update).get("sage_query"),
-        # Digested mode only; in raw mode the client builds the URL from `frame_params`.
-        "iframe_url": update.get("iframe_url"),
-        "frame_params": answer_frame_params(update),
+        "iframe_url": update.get("iframe_url") or build_answer_iframe_url(update, session_id),
     }
 
 
@@ -765,29 +772,23 @@ def emit_work_event(update: dict, send: Send, session_id: str | None = None) -> 
     """Send one update as a step of the Agent's work, for the UI's "Show work" section.
 
     This is the Analytics Agent's own reasoning as the MCP server reports it - not
-    Claude's. Steps are text only: a thinking answer must never become an `answer` event,
-    because stored answers are resolved by their position among the non-thinking ones and
-    counting a thinking answer there would shift every later chart onto the wrong answer.
+    Claude's. A thinking answer is a query the Agent tried on the way, so it becomes a
+    `query` step with its chart, never an `answer` event: only the settled answer is the
+    reply's chart.
     """
     kind = update.get("type")
     if kind == "answer":
         # The settled answer is the chart itself; only the attempts before it are work.
         if not is_thinking_update(update):
             return
-        fields = answer_fields(update)
-        # Sent even without a title: replay finds this answer by its position among the
-        # turn's thinking answers, so each one needs a step.
+        fields = answer_fields(update, session_id)
         send(
             {
                 "type": "work",
                 "kind": "query",
                 "text": (fields["title"] or "").strip(),
                 "query": (fields["query"] or "").strip(),
-                # Live only: they expire with the answer, so replay resolves a step
-                # through /work-answers instead.
                 "iframe_url": fields["iframe_url"],
-                "frame_params": fields["frame_params"],
-                "analytical_session_id": session_id,
             }
         )
     elif kind in PROGRESS_TYPES:
@@ -804,9 +805,8 @@ def emit_update_events(
 ) -> None:
     """Stream Analytics Agent progress to the browser while we poll.
 
-    `session_id` is the analytical session these updates were polled from. Each chart
-    carries it, because a chat can span sessions (see `analytical_sessions`) and a stored
-    chart can only be replayed from the session that produced it.
+    `session_id` is the analytical session these updates were polled from, which a raw
+    answer's URL names (see `build_answer_iframe_url`).
     """
     for update in updates:
         if show_work:
@@ -816,17 +816,13 @@ def emit_update_events(
         if kind == "answer":
             # The Agent emits an `answer` for each intermediate query it tries; only the
             # settled one is real (a three-question chat produced eleven answer updates
-            # but one non-thinking one). ThoughtSpot's conversation history applies the
-            # same flag, which keeps our answer order aligned with it - and that is what
-            # makes a stored answer resolvable later.
+            # but one non-thinking one).
             if not thinking:
-                answer_id = update.get("answer_id")
                 send(
                     {
                         "type": "answer",
-                        "answer_id": answer_id,
-                        "analytical_session_id": session_id,
-                        **answer_fields(update),
+                        "answer_id": update.get("answer_id"),
+                        **answer_fields(update, session_id),
                     }
                 )
         elif kind in PROGRESS_TYPES or (thinking and kind not in TEXT_TYPES):
@@ -846,7 +842,6 @@ async def autopoll_session_updates(
     first_result: Any,
     send: Send,
     show_work: bool,
-    conv_id: str,
 ) -> tuple[str, bool]:
     """Keep polling `get_session_updates` until the Agent is done.
 
@@ -855,11 +850,9 @@ async def autopoll_session_updates(
     """
     updates: list[dict] = []
     # Taken from this poll's own arguments, not `analytical_sessions`: in the turn where
-    # the model replaces a dead session, the stored id still names the old one. Those
-    # arguments come from the model, so the id is kept only if this conversation created
-    # that session; otherwise the charts are sent untagged.
+    # the model replaces a dead session, the stored id still names the old one.
     polled = arguments.get("analytical_session_id")
-    session_id = polled if polled in conversation_sessions.get(conv_id, set()) else None
+    session_id = polled if valid_session_id(polled) else None
 
     def absorb(result: Any) -> tuple[list[dict], bool]:
         payload = tool_payload(result)
@@ -903,7 +896,7 @@ async def autopoll_session_updates(
 
 
 async def call_tool(
-    mcp: McpTurn, name: str, arguments: dict, send: Send, show_work: bool, conv_id: str
+    mcp: McpTurn, name: str, arguments: dict, send: Send, show_work: bool
 ) -> tuple[str, bool]:
     """Run one MCP tool call. Returns (result text for the model, is_error)."""
     try:
@@ -913,16 +906,9 @@ async def call_tool(
         return f"Tool call failed: {exc}", True
 
     is_error = bool(getattr(result, "is_error", False))
-    if name == "send_session_message" and not is_error:
-        # ThoughtSpot stored one message in this session. Saved chat history uses these
-        # to tell which of a session's messages belong to which reply, so they are sent
-        # even when the turn fails or is cancelled afterwards. Clients may ignore them.
-        sent_to = arguments.get("analytical_session_id")
-        if sent_to in conversation_sessions.get(conv_id, set()):
-            send({"type": "session_message", "analytical_session_id": sent_to})
     if is_error or name != POLL_TOOL:
         return result_text(result), is_error
-    return await autopoll_session_updates(mcp, arguments, result, send, show_work, conv_id)
+    return await autopoll_session_updates(mcp, arguments, result, send, show_work)
 
 
 # ── Agent loop ──────────────────────────────────────────────────────────────────
@@ -981,7 +967,7 @@ async def run_agent(
             # splitting them teaches the model to stop making parallel calls.
             tool_uses = [b for b in message.content if b.type == "tool_use"]
             results = await asyncio.gather(
-                *(call_tool(mcp, b.name, b.input, send, show_work, conv_id) for b in tool_uses)
+                *(call_tool(mcp, b.name, b.input, send, show_work) for b in tool_uses)
             )
             tool_results = []
             for block, (text, is_error) in zip(tool_uses, results):

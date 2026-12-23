@@ -1,12 +1,12 @@
 """
-Python agent: Anthropic Claude + the ThoughtSpot MCP server (Spotter 3 toolset).
+Python agent: Anthropic Claude + the ThoughtSpot MCP server (Spotter 3 or SpotterX).
 
 FastAPI streams chat responses to the React frontend over Server-Sent Events. The agent
 itself - token handling, the shared MCP session, the Claude tool loop, server-side polling
-of `get_session_updates` - lives in `spotter3_core.py`. This file is the chat endpoint,
+of `get_session_updates` - lives in `spotter_core.py`. This file is the chat endpoint,
 with conversation history held in memory for the life of the process.
 
-To customise the agent, edit `SYSTEM_PROMPT`, `ALLOWED_TOOLS` and `MODEL` in `spotter3_core.py`.
+To customise the agent, edit `SYSTEM_PROMPT`, `ALLOWED_TOOLS` and `MODEL` in `spotter_core.py`.
 
 MCP server: https://github.com/thoughtspot/mcp-server
 """
@@ -15,7 +15,7 @@ import uuid
 
 from pydantic import BaseModel
 
-from spotter3_core import conversations, create_app, run_turn, sse_response
+from spotter_core import conversations, create_app, run_turn, sse_response
 
 app = create_app()
 
