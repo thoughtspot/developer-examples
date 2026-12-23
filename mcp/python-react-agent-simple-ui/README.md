@@ -169,6 +169,7 @@ TS_SECRET_KEY=your_trusted_auth_secret_key      # or TS_EMBED_PASSWORD=...
 # ANTHROPIC_MODEL=claude-haiku-4-5
 # TS_MCP_API_VERSION=2026-05-01
 # TS_MCP_URL=https://agent.thoughtspot.app/token/mcp?api-version=2026-05-01
+# APP_ORIGINS=http://localhost:8000              # where the UI is served; other sites cannot call the API
 ```
 
 > **Note:** `VITE_TS_HOST` / `VITE_TS_AUTH_TOKEN` are read by both the Python server and the React client. You can also set them without the `VITE_` prefix as `TS_HOST` / `TS_AUTH_TOKEN` if you only need server-side access.
