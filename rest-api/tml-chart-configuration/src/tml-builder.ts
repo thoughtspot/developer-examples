@@ -60,20 +60,27 @@ export function buildAxisConfigs(mapping: AxisMapping): object[] {
 }
 
 export function buildClientStateV2(opts: ClientStateOptions): string {
-  const state: Record<string, unknown> = { version: "V4UNSTABLE" };
+  const state: Record<string, unknown> = { version: "V4DOT2" };
 
   if (opts.axisProperties?.length) {
     state.axisProperties = opts.axisProperties.map((ap) => {
-      const prop: Record<string, unknown> = {};
+      const properties: Record<string, unknown> = {};
       if (ap.numberFormat) {
-        prop.formatType = ap.numberFormat;
+        properties.formattingV2 = {
+          category: ap.numberFormat,
+          numberFormat: { style: "DECIMAL", decimalPlaces: 0, negativeValueFormat: "MINUS_SIGN" },
+        };
       }
       if (ap.label) {
-        prop.title = { text: ap.label };
+        properties.axisTitle = ap.label;
       }
-      if (ap.min !== undefined) prop.min = ap.min;
-      if (ap.max !== undefined) prop.max = ap.max;
-      return prop;
+      if (ap.min !== undefined || ap.max !== undefined) {
+        properties.axisRange = {
+          ...(ap.min !== undefined && { min: ap.min }),
+          ...(ap.max !== undefined && { max: ap.max }),
+        };
+      }
+      return { axisIndex: ap.axisIndex, properties };
     });
   }
 

@@ -73,7 +73,7 @@ export const CHART_TYPES: Record<string, ChartTypeInfo> = {
     yLabel: "Slice size (measure)",
     colorLabel: "Slices (attribute)",
   },
-  DONUT: {
+  ADVANCED_DONUT: {
     displayName: "Donut",
     description: "Pie chart with center cutout, showing proportions",
     axes: { x: "not_used", y: "required", color: "required" },
@@ -174,7 +174,6 @@ export const TILE_SIZES = [
   "MEDIUM",
   "LARGE",
   "EXTRA_LARGE",
-  "FULL_WIDTH",
 ] as const;
 
 export type TileSize = (typeof TILE_SIZES)[number];

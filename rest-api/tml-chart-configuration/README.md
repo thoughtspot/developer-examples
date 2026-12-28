@@ -45,7 +45,7 @@ Every valid value for the `chart.type` field in Answer TML:
 | `STACKED_COLUMN` | Stacked vertical bars | x (attribute), y (measure), color (attribute) |
 | `STACKED_AREA` | Stacked area chart | x (attribute/date), y (measure), color (attribute) |
 | `PIE` | Circular slices | y (measure), color (attribute) |
-| `DONUT` | Pie with center cutout | y (measure), color (attribute) |
+| `ADVANCED_DONUT` | Pie with center cutout | y (measure), color (attribute) |
 | `SCATTER` | Points on x/y | x (measure/attribute), y (measure) |
 | `BUBBLE` | Scatter with sized bubbles | x (measure/attribute), y (measure), size (measure) |
 | `GEO_AREA` | Choropleth map | y (measure), color (geo attribute) |
@@ -124,7 +124,7 @@ axis_configs:
       - Product Category  # each category gets its own color/series
 ```
 
-### PIE / DONUT — no x-axis
+### PIE / ADVANCED_DONUT — no x-axis
 
 ```yaml
 chart:
@@ -278,16 +278,32 @@ The `client_state_v2` field is a JSON string that controls advanced chart stylin
 
 ### Structure
 
+The `client_state_v2` JSON uses version `V4DOT2`. Axis formatting and min/max go inside `properties` within each axis entry. Series colors live at the top level. Here is the full structure from a real exported Answer:
+
 ```json
 {
-  "version": "V4UNSTABLE",
+  "version": "V4DOT2",
+  "chartProperties": {
+    "chartSpecific": {}
+  },
   "axisProperties": [
     {
-      "id": "y-axis-0",
-      "formatType": "NUMBER",
-      "title": { "text": "Revenue ($)" },
-      "min": 0,
-      "max": 1000000
+      "id": "b0e4218e-5429-4ca2-8571-e1849e740391",
+      "properties": {
+        "formattingV2": {
+          "category": "NUMBER",
+          "numberFormat": {
+            "style": "DECIMAL",
+            "decimalPlaces": 0,
+            "negativeValueFormat": "MINUS_SIGN"
+          }
+        },
+        "axisTitle": "Revenue ($)",
+        "axisRange": {
+          "min": 0,
+          "max": 1000000
+        }
+      }
     }
   ],
   "systemSeriesColors": [
@@ -297,8 +313,7 @@ The `client_state_v2` field is a JSON string that controls advanced chart stylin
   ],
   "systemMultiColorSeriesColors": [
     { "serieName": "Electronics", "color": "#1a73e8" }
-  ],
-  "chartProperties": {}
+  ]
 }
 ```
 
@@ -317,47 +332,62 @@ chart:
         - Region
       y:
         - Revenue
-  client_state_v2: '{"version":"V4UNSTABLE","systemSeriesColors":[{"serieName":"West","color":"#1a73e8"},{"serieName":"East","color":"#e8710a"},{"serieName":"Central","color":"#0d652d"}]}'
+  client_state_v2: '{"version":"V4DOT2","systemSeriesColors":[{"serieName":"West","color":"#1a73e8"},{"serieName":"East","color":"#e8710a"},{"serieName":"Central","color":"#0d652d"}]}'
 ```
 
 For charts where every bar/segment can have its own color (single-series column charts), use `systemMultiColorSeriesColors` instead.
 
 ### Axis formatting
 
-Control number format, axis labels, and min/max on each axis:
+Control number format, axis labels, and min/max on each axis. All formatting goes inside `properties` for each axis entry. The `id` is a GUID from the exported TML — when creating new TML, you can omit it and ThoughtSpot assigns one:
 
 ```json
 {
-  "version": "V4UNSTABLE",
+  "version": "V4DOT2",
   "axisProperties": [
     {
-      "id": "y-axis-0",
-      "formatType": "CURRENCY",
-      "currencyCode": "USD",
-      "decimals": 0,
-      "title": { "text": "Revenue" }
+      "id": "00000000-0000-0000-0000-000000000001",
+      "properties": {
+        "formattingV2": {
+          "category": "CURRENCY",
+          "currencyFormat": {
+            "currencyCode": "USD",
+            "decimalPlaces": 0,
+            "negativeValueFormat": "MINUS_SIGN"
+          }
+        },
+        "axisTitle": "Revenue"
+      }
     },
     {
-      "id": "y-axis-1",
-      "formatType": "PERCENTAGE",
-      "decimals": 1,
-      "title": { "text": "Margin %" }
+      "id": "00000000-0000-0000-0000-000000000002",
+      "properties": {
+        "formattingV2": {
+          "category": "PERCENTAGE",
+          "percentageFormat": {
+            "decimalPlaces": 1
+          }
+        },
+        "axisTitle": "Margin %"
+      }
     }
   ]
 }
 ```
 
-Supported `formatType` values: `NUMBER`, `CURRENCY`, `PERCENTAGE`, `SCIENTIFIC`, `CUSTOM`.
+Supported `formattingV2.category` values: `NUMBER`, `CURRENCY`, `PERCENTAGE`.
 
 ### Geo map viewport (GEO_AREA / GEO_BUBBLE)
 
 ```json
 {
-  "version": "V4UNSTABLE",
+  "version": "V4DOT2",
   "chartProperties": {
-    "mapViewport": {
-      "center": { "lat": 39.8, "lng": -98.5 },
-      "zoom": 4
+    "chartSpecific": {
+      "mapViewport": {
+        "center": { "lat": 39.8, "lng": -98.5 },
+        "zoom": 4
+      }
     }
   }
 }
@@ -449,7 +479,6 @@ Each tile in the `layout.tiles` array has a `size` controlling its width and hei
 | `MEDIUM` | Medium tile |
 | `LARGE` | Large tile |
 | `EXTRA_LARGE` | Extra large tile |
-| `FULL_WIDTH` | Spans the full width of the liveboard |
 
 ## Importing TML via REST API
 
