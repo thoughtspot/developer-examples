@@ -1,0 +1,134 @@
+.tabs {
+  display: flex;
+  gap: 0;
+  padding: 0 16px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--line);
+}
+.tabs button {
+  border: none;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  padding: 12px 20px;
+  background: transparent;
+  color: var(--ink-2);
+  font-weight: 500;
+}
+.tabs button.active {
+  color: var(--blue-600);
+  border-bottom-color: var(--blue-600);
+}
+
+.layout {
+  display: grid;
+  grid-template-columns: minmax(320px, 440px) minmax(0, 1fr);
+  gap: 16px;
+  padding: 16px;
+  align-items: start;
+}
+@media (max-width: 900px) {
+  .layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+.layout .card {
+  padding: 16px;
+}
+.layout section + section {
+  margin-top: 24px;
+}
+.layout select,
+.layout input[type="text"],
+.layout input[type="search"] {
+  width: 100%;
+}
+.layout .row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 8px 0;
+}
+.layout .row select,
+.layout .row input {
+  flex: 1;
+  min-width: 0;
+}
+.layout .row .icon-btn {
+  flex: 0 0 auto;
+  width: 32px;
+  height: 32px;
+}
+.layout .actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 16px 0;
+}
+
+.col-select {
+  margin: 8px 0;
+}
+.col-select > label {
+  display: block;
+  margin-bottom: 4px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ink-2);
+}
+.col-list {
+  max-height: 200px;
+  overflow: auto;
+  margin-top: 4px;
+  padding: 4px 8px;
+  border: 1px solid var(--line-soft);
+  border-radius: 4px;
+}
+.col-list label {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 0;
+  font-size: 13px;
+}
+
+.result-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+pre.tml {
+  max-height: 500px;
+  overflow: auto;
+}
+.result pre {
+  margin-top: 8px;
+}
+pre.error {
+  background: var(--red-50);
+  border-color: var(--red-50);
+  color: var(--red-600);
+}
+
+.viz-card {
+  margin: 8px 0;
+  padding: 12px;
+  border: 1px solid var(--line-soft);
+  border-radius: 6px;
+  background: var(--surface-2);
+}
+.viz-card + .viz-card {
+  margin-top: 12px;
+}
+
+.hint {
+  margin: 4px 0 0;
+  font-size: 12px;
+  color: var(--ink-3);
+}
+.muted {
+  color: var(--ink-3);
+}
+.required {
+  color: var(--red-600);
+}
