@@ -640,7 +640,7 @@ Good to know:
 - **Turn editing off.** Pass `hiddenActions: [Action.Edit]`.
 - **Only the person who asked sees an edit.** In a shared chat, others may see the original chart, or an error after 7 hours.
 - **Charts can run again on current data.** This happens to every chart opened more than 7 hours after it was made. An edited chart can run again sooner. Its numbers can change.
-- **The agent is not told about an edit.** When it calls `get_data` again with the same `answer_id`, it gets the edited rows. Left alone, it often answers from the old numbers instead. So when `onEditEnd` reports `saved`, this example sends `charts_edited: true` with the user's next message, and the server adds a note that tells the agent to call `get_data` first (`CHART_EDITED_NOTE` in `server/spotter_core.py`). Reloading the page before that message loses the flag.
+- **The agent is not told about an edit.** When it calls `get_data` again with the same `answer_id`, it gets the edited rows. Left alone, it often answers from the old numbers instead. So when `onEditEnd` reports `saved`, this example sends `charts_edited: true` with the user's next message, and the server makes the agent call `get_data` before it replies (`first_tool_choice()` in `server/spotter_core.py`). A tool cannot be forced on a model that is thinking (Sonnet 5, Opus 5), so those get only a note (`CHART_EDITED_NOTE`), which a model can ignore. Reloading the page before that message loses the flag.
 - **Look the element up before any chat renders**, as `App.tsx` does. Chat messages can contain HTML, so a later lookup by id could match something inside a message.
 
 ### Visual embed customization

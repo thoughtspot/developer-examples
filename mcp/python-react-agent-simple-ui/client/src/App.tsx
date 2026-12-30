@@ -127,6 +127,8 @@ const embedDarkVariables: Record<string, string> = {
   "--ts-var-chip--attribute-border-color": "#1d2c4d",
   "--ts-var-chip--date-background": "#3d2d14",
   "--ts-var-chip--date-border-color": "#3d2d14",
+  "--ts-var-chip--filter-background": DARK_BORDER,
+  "--ts-var-chip--filter-border-color": DARK_BORDER,
   // The answer editor (answerEditContainer). Without these its surfaces stay white
   // while the text above turns light, and most of it can no longer be read.
   "--ts-var-root-secondary-color": DARK_TEXT_MUTED,

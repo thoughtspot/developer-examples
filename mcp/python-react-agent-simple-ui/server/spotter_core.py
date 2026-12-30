@@ -567,7 +567,8 @@ Presenting answers:
 Style: short markdown. Lead with the answer, then at most three bullets. No preamble."""
 
 # Added to the user's next message after they save an edit to a chart. ThoughtSpot does not
-# tell the agent about edits, and without this the model answers from the old numbers.
+# tell the agent about edits. A model can still ignore this and answer from the old numbers,
+# so `first_tool_choice` also makes it read the chart where the model allows that.
 CHART_EDITED_NOTE = (
     "[Note from the app, not the user: the user edited a chart in this chat after your last "
     "reply. Numbers you already have may be out of date. Before you answer about an earlier "
@@ -940,7 +941,21 @@ class RefusedError(Exception):
     """Claude declined the request (stop_reason="refusal")."""
 
 
-async def stream_claude(system: list, messages: list, tools: list, send: Send) -> Any:
+def first_tool_choice(charts_edited: bool, tools: list[dict]) -> dict:
+    """Make the first model call after a chart edit read the chart's current data.
+
+    A tool cannot be forced on a model that is thinking; those models get only
+    CHART_EDITED_NOTE.
+    """
+    has_get_data = any(tool["name"] == "get_data" for tool in tools)
+    if charts_edited and has_get_data and "thinking" not in model_request_options(MODEL):
+        return {"tool_choice": {"type": "tool", "name": "get_data"}}
+    return {}
+
+
+async def stream_claude(
+    system: list, messages: list, tools: list, send: Send, tool_choice: dict
+) -> Any:
     """One model call. Text streams to the browser as it arrives; returns the final message."""
     async with claude_client.beta.messages.stream(
         model=MODEL,
@@ -948,6 +963,7 @@ async def stream_claude(system: list, messages: list, tools: list, send: Send) -
         system=system,
         messages=messages,
         tools=tools,
+        **tool_choice,
         **model_request_options(MODEL),
     ) as stream:
         async for event in stream:
@@ -963,7 +979,11 @@ async def stream_claude(system: list, messages: list, tools: list, send: Send) -
 
 
 async def run_agent(
-    messages: list, send: Send, conv_id: str, show_work: bool = False
+    messages: list,
+    send: Send,
+    conv_id: str,
+    show_work: bool = False,
+    charts_edited: bool = False,
 ) -> list:
     """Call Claude and run its tool calls on the MCP server until it stops asking for them.
 
@@ -974,9 +994,11 @@ async def run_agent(
         print(f"[MCP] {len(mcp.listing.tools)} tools: {[t.name for t in mcp.listing.tools]}")
         tools = build_tools(mcp.listing.tools)
         system = build_system(conv_id)
+        tool_choice = first_tool_choice(charts_edited, tools)
 
         while True:
-            message = await stream_claude(system, messages, tools, send)
+            message = await stream_claude(system, messages, tools, send, tool_choice)
+            tool_choice = {}
 
             if message.stop_reason == "refusal":
                 details = getattr(message, "stop_details", None)
@@ -1014,6 +1036,7 @@ async def run_turn(
     send: Send,
     persist: Callable[[list | None], Awaitable[None]] | None = None,
     show_work: bool = False,
+    charts_edited: bool = False,
 ) -> None:
     """Run one chat turn, then end the stream with a `done` or an `error` event.
 
@@ -1030,7 +1053,7 @@ async def run_turn(
             await persist(history)
 
     try:
-        history = await run_agent(messages, send, conv_id, show_work)
+        history = await run_agent(messages, send, conv_id, show_work, charts_edited)
         conversations[conv_id] = history
         await save(history)
         send({"type": "done", "response_id": conv_id})

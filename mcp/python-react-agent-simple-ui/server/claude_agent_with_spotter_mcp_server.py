@@ -30,5 +30,12 @@ class ChatRequest(BaseModel):
 async def chat(request: ChatRequest):
     conv_id = request.response_id or str(uuid.uuid4())
     print(f"[Chat] conv {conv_id}: {request.message}")
-    messages = conversations.get(conv_id, []) + [user_message(request.message, request.charts_edited)]
-    return sse_response(lambda queue: run_turn(messages, conv_id, queue.put_nowait))
+    messages = [
+        *conversations.get(conv_id, []),
+        user_message(request.message, request.charts_edited),
+    ]
+    return sse_response(
+        lambda queue: run_turn(
+            messages, conv_id, queue.put_nowait, charts_edited=request.charts_edited
+        )
+    )

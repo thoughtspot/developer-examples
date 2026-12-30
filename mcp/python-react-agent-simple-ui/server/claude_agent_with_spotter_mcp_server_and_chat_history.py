@@ -367,6 +367,7 @@ async def chat(request: ChatRequest):
             recorder.send,
             persist=lambda history: persist_turn(conv_id, recorder, history),
             show_work=True,
+            charts_edited=request.charts_edited,
         )
 
     return sse_response(turn)
