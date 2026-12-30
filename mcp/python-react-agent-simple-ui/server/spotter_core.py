@@ -519,8 +519,10 @@ class McpTurn:
 
 
 # ── Tools and prompt ────────────────────────────────────────────────────────────
-# The toolset (the same for Spotter 3 and SpotterX): check_connectivity, search_objects (metadata only, never data),
-# create_analysis_session, send_session_message, get_session_updates, create_dashboard.
+# The toolset (the same for Spotter 3 and SpotterX): check_connectivity, search_objects
+# (metadata only, never data), create_analysis_session, send_session_message,
+# get_session_updates, get_data, create_dashboard. `get_data` needs api-version 2026-10-02
+# or later and a user who can download data; the server hides it otherwise.
 # `list_orgs` / `switch_org` are OAuth-only and never appear on `/token/*`.
 #
 # Set ALLOWED_TOOLS to a list of names to restrict the agent. None allows everything the
@@ -539,6 +541,7 @@ TOOL_STATUS = {
     "create_analysis_session": "Starting an analysis session...",
     "send_session_message": "Asking the Analytics Agent...",
     POLL_TOOL: "Waiting for the Analytics Agent...",
+    "get_data": "Reading the chart's data...",
     "create_dashboard": "Building the dashboard...",
 }
 
@@ -562,6 +565,21 @@ Presenting answers:
   the trend, the outlier, the "so what".
 
 Style: short markdown. Lead with the answer, then at most three bullets. No preamble."""
+
+# Added to the user's next message after they save an edit to a chart. ThoughtSpot does not
+# tell the agent about edits, and without this the model answers from the old numbers.
+CHART_EDITED_NOTE = (
+    "[Note from the app, not the user: the user edited a chart in this chat after your last "
+    "reply. Numbers you already have may be out of date. Before you answer about an earlier "
+    "chart, call `get_data` with its `answer_id` as `object_id` and `ANALYTICS_AGENT_ANSWER` "
+    "as `object_type`. If you do not have `get_data`, say your numbers may not include the "
+    "edit.]"
+)
+
+
+def user_message(text: str, charts_edited: bool = False) -> dict:
+    return {"role": "user", "content": f"{text}\n\n{CHART_EDITED_NOTE}" if charts_edited else text}
+
 
 # Uncomment to force one datasource for every question in this app:
 # SYSTEM_PROMPT += (
@@ -704,12 +722,16 @@ def update_text(update: dict) -> str:
 
 def build_answer_iframe_url(update: dict, session_id: str | None) -> str | None:
     """The `iframe_url` for a raw `answer` update, in the format the MCP server gives
-    digested ones. Raw updates carry only the ids it is built from.
+    digested ones. Raw updates carry only the ids it is built from. Keep it the same as
+    `buildAnswerIframeUrl` in https://github.com/thoughtspot/mcp-server/blob/main/src/streaming-utils.ts
 
     `tsmcpConvId` (the session the update was polled from), `tsmcpMessageId` and
     `tsmcpCreatedAt` let the Visual Embed SDK regenerate the answer once its session has
     expired. The URL is built once, when the update arrives, and stored as it is: rebuilding
     it later would stamp an old answer with a new creation time.
+
+    ThoughtSpot reads every parameter from after the hash. The ones before it are copies for
+    older releases, and `tsmcp=true` there also marks the iframe for the SDK.
     """
     metadata = update_metadata(update)
     if not metadata.get("session_id"):
@@ -722,6 +744,7 @@ def build_answer_iframe_url(update: dict, session_id: str | None) -> str | None:
         query["tsmcpCreatedAt"] = str(int(time.time() * 1000))
     route = urlencode(
         {
+            **query,
             "sessionId": metadata.get("session_id"),
             "genNo": metadata.get("gen_no"),
             "acSessionId": metadata.get("transaction_id"),

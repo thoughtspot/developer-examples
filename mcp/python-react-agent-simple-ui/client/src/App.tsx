@@ -119,7 +119,50 @@ const embedDarkVariables: Record<string, string> = {
   "--ts-var-spotterviz-text-primary": DARK_TEXT,
   "--ts-var-spotterviz-text-secondary": DARK_TEXT_MUTED,
   "--ts-var-spotterviz-border-color": DARK_BORDER,
-  "--ts-var-chip-color": DARK_SURFACE,
+  "--ts-var-chip-color": DARK_TEXT,
+  "--ts-var-chip-background": DARK_BORDER,
+  "--ts-var-chip--measure-background": "#173b33",
+  "--ts-var-chip--measure-border-color": "#173b33",
+  "--ts-var-chip--attribute-background": "#1d2c4d",
+  "--ts-var-chip--attribute-border-color": "#1d2c4d",
+  "--ts-var-chip--date-background": "#3d2d14",
+  "--ts-var-chip--date-border-color": "#3d2d14",
+  // The answer editor (answerEditContainer). Without these its surfaces stay white
+  // while the text above turns light, and most of it can no longer be read.
+  "--ts-var-root-secondary-color": DARK_TEXT_MUTED,
+  "--ts-var-dialog-header-background": DARK_SURFACE,
+  "--ts-var-dialog-header-color": DARK_TEXT,
+  "--ts-var-dialog-body-background": DARK_SURFACE,
+  "--ts-var-dialog-body-color": DARK_TEXT,
+  "--ts-var-dialog-footer-background": DARK_SURFACE,
+  "--ts-var-sage-bar-header-background-color": DARK_SURFACE,
+  "--ts-var-sage-search-box-background-color": DARK_SURFACE,
+  "--ts-var-sage-search-box-font-color": DARK_TEXT,
+  "--ts-var-search-bar-background": DARK_SURFACE,
+  "--ts-var-search-bar-text-font-color": DARK_TEXT,
+  "--ts-var-search-data-button-background": DARK_SURFACE,
+  "--ts-var-search-data-button-font-color": DARK_TEXT,
+  "--ts-var-search-navigation-button-background": DARK_SURFACE,
+  "--ts-var-search-auto-complete-background": DARK_SURFACE,
+  "--ts-var-search-auto-complete-font-color": DARK_TEXT,
+  "--ts-var-search-auto-complete-subtext-font-color": DARK_TEXT_MUTED,
+  "--ts-var-search-bar-auto-complete-hover-background": DARK_BORDER,
+  "--ts-var-answer-data-panel-background-color": DARK_SURFACE,
+  "--ts-var-answer-edit-panel-background-color": DARK_SURFACE,
+  "--ts-var-list-hover-background": DARK_BORDER,
+  "--ts-var-list-selected-background": DARK_BORDER,
+  "--ts-var-tab-list-border-color": DARK_BORDER,
+  "--ts-var-tab-background": DARK_SURFACE,
+  "--ts-var-tab-color": DARK_TEXT,
+  "--ts-var-source-selector-background-color": DARK_SURFACE,
+  "--ts-var-source-selector-hover-color": DARK_BORDER,
+  "--ts-var-answer-view-table-chart-switcher-background": DARK_BORDER,
+  "--ts-var-answer-view-table-chart-switcher-active-background": DARK_SURFACE,
+  "--ts-var-checkbox-background-color": DARK_SURFACE,
+  "--ts-var-checkbox-border-color": DARK_TEXT_MUTED,
+  "--ts-var-button--secondary-background": DARK_BORDER,
+  "--ts-var-button--secondary-color": DARK_TEXT,
+  "--ts-var-button--tertiary-color": DARK_TEXT,
 };
 
 // The conversational-answer content wrapper paints its own white background, and no
@@ -140,6 +183,23 @@ const embedDarkRules: Record<string, Record<string, string>> = {
   '[class*="convAssistAnswerContentContainer"]': {
     background: `${DARK_SURFACE} !important`,
     color: `${DARK_TEXT} !important`,
+  },
+  // The answer editor's source picker, column-list tabs and chart settings rail
+  // paint their own light backgrounds and have no --ts-var for them.
+  [[
+    '[class*="sageDataSourcePreviewContainer"]',
+    '[class*="sageDataSourceCollapseIconContainer"]',
+    '[class*="sageBarDivider"]',
+    '[class*="dataSourcesV2Container"]',
+    '[class*="viewSwitcherTabs"]',
+    '[class*="chart-settings-v2-menu-module__iconPanel"]',
+    '[class*="chart-settings-v2-menu-module__menuIcon"]',
+  ].join(", ")]: {
+    background: `${DARK_SURFACE} !important`,
+    color: `${DARK_TEXT} !important`,
+  },
+  '[class*="chart-settings-v2-menu-module__menuIcon"] svg': {
+    fill: `${DARK_TEXT_MUTED} !important`,
   },
 };
 
@@ -184,6 +244,9 @@ document.addEventListener("keydown", (event) => {
 // init() runs once, so a theme set there could never change.
 const embedCustomizations: CustomisationsInterface = {};
 
+// Set by App, which knows the open chat. The next message tells the agent about the edit.
+let onChartEdited = () => {};
+
 const embedViewConfig: AutoMCPFrameRendererViewConfig = {
   frameParams: {
     height: "600px",
@@ -197,6 +260,7 @@ const embedViewConfig: AutoMCPFrameRendererViewConfig = {
   onEditStart: () => showAnswerEditor(true),
   onEditEnd: ({ status, error }) => {
     showAnswerEditor(false);
+    if (status === "saved") onChartEdited();
     if (status === "failed") console.error("Could not edit the chart:", error);
   },
 };
@@ -522,6 +586,8 @@ function App() {
   const [openingId, setOpeningId] = useState<string | null>(null);
   // Bumped on every open / new chat, so only the latest request's response lands.
   const openRequestRef = useRef(0);
+  // Chats with a chart edit the agent has not been told about. "" is a chat with no id yet.
+  const editedChatsRef = useRef(new Set<string>());
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
@@ -542,6 +608,13 @@ function App() {
   useEffect(() => {
     refreshConversations();
   }, [refreshConversations]);
+
+  useEffect(() => {
+    onChartEdited = () => editedChatsRef.current.add(responseId ?? "");
+    return () => {
+      onChartEdited = () => {};
+    };
+  }, [responseId]);
 
   // Reopen a stored conversation. Stored turns keep each chart's `iframe_url`, so the
   // charts come back as embeds, rendered from the same URLs as when they streamed.
@@ -617,6 +690,10 @@ function App() {
     if (!input.trim() || isLoading || openingId) return;
 
     const userMessage = input.trim();
+    const editedChats = editedChatsRef.current;
+    const chartsEdited = editedChats.has(responseId ?? "") || editedChats.has("");
+    editedChats.delete(responseId ?? "");
+    editedChats.delete("");
     setInput("");
     setIsLoading(true);
     setStatus("Thinking...");
@@ -634,6 +711,7 @@ function App() {
         body: JSON.stringify({
           message: userMessage,
           response_id: responseId,
+          charts_edited: chartsEdited,
         }),
       });
 
@@ -733,6 +811,7 @@ function App() {
         }
       }
     } catch (error) {
+      if (chartsEdited) editedChats.add(responseId ?? "");
       setMessages((prev) => {
         const updated = [...prev];
         if (updated.length > 0) {
@@ -868,19 +947,25 @@ function App() {
                             finished={!(isLoading && i === messages.length - 1)}
                           />
                         )}
-                        {(msg.answers || [])
-                          .filter((answer) => answer.iframe_url)
-                          .map((answer) => (
-                            <figure className="answer" key={answer.iframe_url}>
+                        {(msg.answers || []).map((answer, index) => {
+                          const html = answerHtml(answer, theme);
+                          return (
+                            <figure className="answer" key={answer.iframe_url ?? index}>
                               {answer.title && (
                                 <figcaption>{answer.title}</figcaption>
                               )}
-                              {(() => {
-                                const html = answerHtml(answer, theme);
-                                return <AnswerFrame key={html} html={html} />;
-                              })()}
+                              {html ? (
+                                <AnswerFrame key={html} html={html} />
+                              ) : (
+                                // Saved before this app stored each chart's URL.
+                                <p className="answer-unavailable">
+                                  This chart is no longer available. Ask the question
+                                  again to get a new one.
+                                </p>
+                              )}
                             </figure>
-                          ))}
+                          );
+                        })}
                         {msg.content ? (
                           // rehypeRaw so an <iframe> the model emits itself still renders.
                           <ReactMarkdown

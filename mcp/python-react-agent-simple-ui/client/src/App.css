@@ -530,6 +530,11 @@ body {
   background: var(--surface);
 }
 
+.answer-unavailable {
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
 .answer iframe {
   display: block;
   width: 100%;

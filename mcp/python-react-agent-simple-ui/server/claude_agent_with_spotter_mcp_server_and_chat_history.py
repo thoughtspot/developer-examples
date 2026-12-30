@@ -34,6 +34,7 @@ from spotter_core import (
     valid_session_id,
     run_turn,
     sse_response,
+    user_message,
 )
 
 app = create_app()
@@ -340,6 +341,7 @@ async def persist_turn(conv_id: str, recorder: StreamRecorder, history: list | N
 class ChatRequest(BaseModel):
     message: str
     response_id: str | None = None
+    charts_edited: bool = False  # the user saved a chart edit since their last message
 
 
 class RenameRequest(BaseModel):
@@ -352,7 +354,7 @@ async def chat(request: ChatRequest):
     print(f"[Chat] conv {conv_id}: {request.message}")
 
     history = await load_conversation_state(conv_id)
-    messages = history + [{"role": "user", "content": request.message}]
+    messages = history + [user_message(request.message, request.charts_edited)]
 
     await asyncio.to_thread(db_start_conversation, conv_id, request.message)
     await asyncio.to_thread(db_add_turn, conv_id, "user", request.message, [])

@@ -269,9 +269,11 @@ Raw updates carry no `iframe_url`, only the ids it is made of. `build_answer_ifr
 
 ```
 https://<your-thoughtspot>/?tsmcp=true&tsmcpConvId=<analytical_session_id>&tsmcpMessageId=<update id>&tsmcpCreatedAt=<epoch ms>
-  #/embed/conv-assist-answer?sessionId=<metadata.session_id>&genNo=<metadata.gen_no>&acSessionId=<metadata.transaction_id>&acGenNo=<metadata.generation_number>
+  #/embed/conv-assist-answer?tsmcp=true&tsmcpConvId=<analytical_session_id>&tsmcpMessageId=<update id>&tsmcpCreatedAt=<epoch ms>
+  &sessionId=<metadata.session_id>&genNo=<metadata.gen_no>&acSessionId=<metadata.transaction_id>&acGenNo=<metadata.generation_number>
 ```
 
+- Put the `tsmcp*` parameters **after the hash as well**. ThoughtSpot reads them there; the ones before the hash are copies for older releases, and `tsmcp=true` there also marks the iframe for the SDK.
 - `tsmcpConvId` is the session the update was polled from, `tsmcpMessageId` the raw update's `id`, and `tsmcpCreatedAt` the time the update arrived, in milliseconds since the Unix epoch (UTC).
 - Build the URL **once, when the update arrives**, and store it. Rebuilding it later would stamp an old answer with a new creation time, and the SDK would render its expired session instead of regenerating it.
 
@@ -352,6 +354,7 @@ ALLOWED_TOOLS = ["create_analysis_session", "send_session_message", "get_session
 | `create_analysis_session` | `data_source_id` _(optional)_ | `analytical_session_id` | Start an analytical session. Omit `data_source_id` to let the Analytics Agent pick a source. Sessions are conversational — reuse one for follow-ups. |
 | `send_session_message` | `analytical_session_id`, `message`, `additional_context` _(optional)_, `dashboard_id` _(optional, SpotterX only)_ | `success` | Ask a natural-language question. The answer is not returned here — it arrives via `get_session_updates`. Use `additional_context` for background the Agent could not know (e.g. "fiscal year starts in April"). |
 | `get_session_updates` | `analytical_session_id` | `session_updates` (list), `is_done` | Incremental updates from the session. **This server polls it to completion for you** and returns one consolidated result. |
+| `get_data` | `object_id`, `object_type`, optional `visualization_ids`, `max_rows` | `data` | Read the rows of a saved Answer or Liveboard, or of a chart from this chat (`object_id`: its `answer_id`, `object_type`: `ANALYTICS_AGENT_ANSWER`). Includes the user's saved edits. Returns 25 rows unless you set `max_rows`. Needs `api-version` `2026-10-02` or later and the privilege to download data. |
 | `create_dashboard` | `title`, `answers` (list of `{answer_id, title}`), `note_tile` | `link` | Create a dashboard from answers. `note_tile` is raw single-line HTML. Returns a URL. |
 | `list_orgs` / `switch_org` | — / `org_id` | `orgs` / `success`, `active_org_id` | OAuth-only; not exposed on the `/token/*` endpoint this example uses. |
 
@@ -496,6 +499,7 @@ python-react-agent-simple-ui/
 │   ├── spotter_core.py                                           # the agent: tokens, MCP session, Claude tool loop, SSE
 │   ├── claude_agent_with_spotter_mcp_server.py                   # /api/chat with in-memory history
 │   ├── claude_agent_with_spotter_mcp_server_and_chat_history.py  # /api/chat + SQLite history, /api/conversations*
+│   ├── test_spotter_core.py                                      # checks the raw-update chart link against the MCP server's format
 │   ├── chat_history.db                                           # created on first run (gitignored)
 │   └── requirements.txt                                          # Python dependencies
 ├── client/
@@ -636,7 +640,7 @@ Good to know:
 - **Turn editing off.** Pass `hiddenActions: [Action.Edit]`.
 - **Only the person who asked sees an edit.** In a shared chat, others may see the original chart, or an error after 7 hours.
 - **Charts can run again on current data.** This happens to every chart opened more than 7 hours after it was made. An edited chart can run again sooner. Its numbers can change.
-- **The agent is not told about an edit.** When it calls `get_data` again with the same `answer_id`, it gets the edited rows.
+- **The agent is not told about an edit.** When it calls `get_data` again with the same `answer_id`, it gets the edited rows. Left alone, it often answers from the old numbers instead. So when `onEditEnd` reports `saved`, this example sends `charts_edited: true` with the user's next message, and the server adds a note that tells the agent to call `get_data` first (`CHART_EDITED_NOTE` in `server/spotter_core.py`). Reloading the page before that message loses the flag.
 - **Look the element up before any chat renders**, as `App.tsx` does. Chat messages can contain HTML, so a later lookup by id could match something inside a message.
 
 ### Visual embed customization
@@ -682,7 +686,8 @@ init({
 | `MCPError: Server returned an error response` | The MCP server's `initialize` returned HTTP 500. It is retried once automatically; if it persists, the MCP service or cluster is having trouble |
 | Tool calls fail with `Failed to validate connection` | The cluster no longer accepts the token. The server renews its token before expiry; restart it if the error persists |
 | An old chart shows "This answer could not be loaded." (new charts are fine) | The SDK could not regenerate it: ThoughtSpot no longer holds that conversation, the viewer cannot access the chart's data any more, or the chart is in an Org the viewer's token is not in. The saved messages still show. If every old chart fails, check that your site is on the cluster's **CORS** allowlist - regenerating calls the cluster from the browser. |
-| Old charts are missing, blank or show a login page | The stored `iframe_url` has no `tsmcpConvId` / `tsmcpCreatedAt` (saved by an earlier version of this example, or rebuilt by hand), or the SDK is older than 1.56.0. Store the `iframe_url` exactly as it arrived. |
+| A reopened chat shows "This chart is no longer available" | The chart was saved by an earlier version of this example, which did not store its `iframe_url`. The messages still show. Ask the question again for a new chart. |
+| Old charts are blank or show a login page | The stored `iframe_url` has no `tsmcpConvId` / `tsmcpCreatedAt` (saved from an older MCP server, or rebuilt by hand), or the SDK is older than 1.56.0. Store the `iframe_url` exactly as it arrived. |
 | Chart shows "not logged in" or a login page | Work down this list: (1) **Your site is not allowed by ThoughtSpot.** In ThoughtSpot go to Develop > Customizations > Security Settings and add your site's address (for example `http://localhost:8000`) to both the **CORS** allowlist and the **CSP frame-ancestors** allowlist. A browser console error mentioning `/callosum/v1/session/isactive` and "CORS policy" confirms this. (2) **The SDK is not running, or started too late.** `init()` and `startAutoMCPFrameRenderer()` must run before the chart's iframe is added to the page; the SDK ignores iframes that were already there. (3) **The iframe link has no `tsmcp=true`.** Only links with it are upgraded to a logged-in chart; any other iframe loads ThoughtSpot directly and shows the login page. (4) **No token.** Open `/api/ts-token` in the browser; it must return a `token`. |
 | Charts blocked / blank iframe             | The UI's origin is not in the cluster's CSP `frame-ancestors`. Serve the UI from the allowlisted origin (`http://localhost:8000` here) |
 | Only legacy tools (`getAnswer`, …) appear | You are on a `/bearer/*` URL; use `/token/mcp?api-version=2026-10-02`  |

@@ -15,7 +15,7 @@ import uuid
 
 from pydantic import BaseModel
 
-from spotter_core import conversations, create_app, run_turn, sse_response
+from spotter_core import conversations, create_app, run_turn, sse_response, user_message
 
 app = create_app()
 
@@ -23,11 +23,12 @@ app = create_app()
 class ChatRequest(BaseModel):
     message: str
     response_id: str | None = None
+    charts_edited: bool = False  # the user saved a chart edit since their last message
 
 
 @app.post("/api/chat")
 async def chat(request: ChatRequest):
     conv_id = request.response_id or str(uuid.uuid4())
     print(f"[Chat] conv {conv_id}: {request.message}")
-    messages = conversations.get(conv_id, []) + [{"role": "user", "content": request.message}]
+    messages = conversations.get(conv_id, []) + [user_message(request.message, request.charts_edited)]
     return sse_response(lambda queue: run_turn(messages, conv_id, queue.put_nowait))
