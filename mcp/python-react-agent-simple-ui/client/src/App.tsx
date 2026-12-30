@@ -24,29 +24,17 @@ import {
   type Theme,
 } from "./theme";
 
-/** Ids the embed route needs when a raw MCP update carries no ready-made URL. */
-interface FrameParams {
-  session_id: string;
-  gen_no: number | null;
-  ac_session_id: string | null;
-  ac_gen_no: number | null;
-}
-
-/** One chart the Analytics Agent produced - streamed live, or replayed from history. */
+/** One chart the Analytics Agent produced - streamed live, or reopened from history. */
 interface Answer {
   answer_id?: string | null;
   title?: string | null;
   query?: string | null;
-  iframe_url?: string | null;
-  frame_params?: FrameParams | null;
   /**
-   * The ThoughtSpot analytical session that produced this answer. One chat can span
-   * several (a session belongs to the Org it was created in), so a stored answer is
-   * resolved from its own session, not the chat's latest one.
+   * The chart's embed URL, exactly as it arrived. It is stored and rendered as it is:
+   * once the answer's session expires (8 hours), the Visual Embed SDK regenerates the
+   * answer from the ids the URL carries.
    */
-  analytical_session_id?: string | null;
-  /** Position in its session; set on stored answers only. */
-  answer_index?: number | null;
+  iframe_url?: string | null;
 }
 
 /**
@@ -58,9 +46,8 @@ interface WorkStep {
   kind: "step" | "thought" | "query";
   text: string;
   query?: string | null;
-  /** A query's chart, on live steps only - stored steps are resolved on expand. */
+  /** A query's chart, stored and rendered like an answer's (see `Answer.iframe_url`). */
   iframe_url?: string | null;
-  frame_params?: FrameParams | null;
 }
 
 type Role = "user" | "assistant";
@@ -70,10 +57,6 @@ interface Message {
   content: string;
   answers?: Answer[];
   work?: WorkStep[];
-  /** Stored turns only: ThoughtSpot's id for each Show work query, in order. */
-  workAnswerIds?: string[];
-  /** Stored turns only: the session those Show work queries belong to. */
-  sessionId?: string | null;
   isError?: boolean;
 }
 
@@ -84,14 +67,11 @@ interface ConversationSummary {
 
 interface ConversationDetail {
   id: string;
-  analytical_session_id?: string | null;
   turns?: {
     role: Role;
     content: string;
     answers?: Answer[];
     work?: WorkStep[];
-    work_answer_ids?: string[];
-    analytical_session_id?: string | null;
   }[];
 }
 
@@ -139,7 +119,52 @@ const embedDarkVariables: Record<string, string> = {
   "--ts-var-spotterviz-text-primary": DARK_TEXT,
   "--ts-var-spotterviz-text-secondary": DARK_TEXT_MUTED,
   "--ts-var-spotterviz-border-color": DARK_BORDER,
-  "--ts-var-chip-color": DARK_SURFACE,
+  "--ts-var-chip-color": DARK_TEXT,
+  "--ts-var-chip-background": DARK_BORDER,
+  "--ts-var-chip--measure-background": "#173b33",
+  "--ts-var-chip--measure-border-color": "#173b33",
+  "--ts-var-chip--attribute-background": "#1d2c4d",
+  "--ts-var-chip--attribute-border-color": "#1d2c4d",
+  "--ts-var-chip--date-background": "#3d2d14",
+  "--ts-var-chip--date-border-color": "#3d2d14",
+  "--ts-var-chip--filter-background": DARK_BORDER,
+  "--ts-var-chip--filter-border-color": DARK_BORDER,
+  // The answer editor (answerEditContainer). Without these its surfaces stay white
+  // while the text above turns light, and most of it can no longer be read.
+  "--ts-var-root-secondary-color": DARK_TEXT_MUTED,
+  "--ts-var-dialog-header-background": DARK_SURFACE,
+  "--ts-var-dialog-header-color": DARK_TEXT,
+  "--ts-var-dialog-body-background": DARK_SURFACE,
+  "--ts-var-dialog-body-color": DARK_TEXT,
+  "--ts-var-dialog-footer-background": DARK_SURFACE,
+  "--ts-var-sage-bar-header-background-color": DARK_SURFACE,
+  "--ts-var-sage-search-box-background-color": DARK_SURFACE,
+  "--ts-var-sage-search-box-font-color": DARK_TEXT,
+  "--ts-var-search-bar-background": DARK_SURFACE,
+  "--ts-var-search-bar-text-font-color": DARK_TEXT,
+  "--ts-var-search-data-button-background": DARK_SURFACE,
+  "--ts-var-search-data-button-font-color": DARK_TEXT,
+  "--ts-var-search-navigation-button-background": DARK_SURFACE,
+  "--ts-var-search-auto-complete-background": DARK_SURFACE,
+  "--ts-var-search-auto-complete-font-color": DARK_TEXT,
+  "--ts-var-search-auto-complete-subtext-font-color": DARK_TEXT_MUTED,
+  "--ts-var-search-bar-auto-complete-hover-background": DARK_BORDER,
+  "--ts-var-answer-data-panel-background-color": DARK_SURFACE,
+  "--ts-var-answer-edit-panel-background-color": DARK_SURFACE,
+  "--ts-var-list-hover-background": DARK_BORDER,
+  "--ts-var-list-selected-background": DARK_BORDER,
+  "--ts-var-tab-list-border-color": DARK_BORDER,
+  "--ts-var-tab-background": DARK_SURFACE,
+  "--ts-var-tab-color": DARK_TEXT,
+  "--ts-var-source-selector-background-color": DARK_SURFACE,
+  "--ts-var-source-selector-hover-color": DARK_BORDER,
+  "--ts-var-answer-view-table-chart-switcher-background": DARK_BORDER,
+  "--ts-var-answer-view-table-chart-switcher-active-background": DARK_SURFACE,
+  "--ts-var-checkbox-background-color": DARK_SURFACE,
+  "--ts-var-checkbox-border-color": DARK_TEXT_MUTED,
+  "--ts-var-button--secondary-background": DARK_BORDER,
+  "--ts-var-button--secondary-color": DARK_TEXT,
+  "--ts-var-button--tertiary-color": DARK_TEXT,
 };
 
 // The conversational-answer content wrapper paints its own white background, and no
@@ -161,6 +186,23 @@ const embedDarkRules: Record<string, Record<string, string>> = {
     background: `${DARK_SURFACE} !important`,
     color: `${DARK_TEXT} !important`,
   },
+  // The answer editor's source picker, column-list tabs and chart settings rail
+  // paint their own light backgrounds and have no --ts-var for them.
+  [[
+    '[class*="sageDataSourcePreviewContainer"]',
+    '[class*="sageDataSourceCollapseIconContainer"]',
+    '[class*="sageBarDivider"]',
+    '[class*="dataSourcesV2Container"]',
+    '[class*="viewSwitcherTabs"]',
+    '[class*="chart-settings-v2-menu-module__iconPanel"]',
+    '[class*="chart-settings-v2-menu-module__menuIcon"]',
+  ].join(", ")]: {
+    background: `${DARK_SURFACE} !important`,
+    color: `${DARK_TEXT} !important`,
+  },
+  '[class*="chart-settings-v2-menu-module__menuIcon"] svg': {
+    fill: `${DARK_TEXT_MUTED} !important`,
+  },
 };
 
 const embedDarkCustomizations: CustomisationsInterface = {
@@ -172,20 +214,62 @@ const embedDarkCustomizations: CustomisationsInterface = {
   },
 };
 
-// The view config every chart frame is built from. The renderer reads it each time it
-// creates a frame, so setting `customizations` here themes every frame created from then
-// on - the toggle re-creates the frames already on screen (see AnswerFrame). Light leaves
-// it unset, so ThoughtSpot's own default styling applies untouched. It is not set in
-// init() on purpose: init() runs once, so a theme set there could never change.
+// Looked up once, before any chat renders, and handed to the SDK as the element.
+// Chat messages can carry HTML, so a lookup by id later could find a look-alike.
+const answerEditorPanel = document.querySelector<HTMLElement>("body > #answer-editor-panel");
+const answerEditor = answerEditorPanel?.querySelector<HTMLElement>("#answer-editor") ?? null;
+
+const showAnswerEditor = (show: boolean) => {
+  if (answerEditorPanel) answerEditorPanel.hidden = !show;
+};
+
+// Closes an editor that never reports back, such as one showing an error or a sign-in
+// page. Removing the editor's frame is how the SDK lets the app cancel it.
+const closeAnswerEditor = () => {
+  answerEditor?.replaceChildren();
+  showAnswerEditor(false);
+};
+answerEditorPanel
+  ?.querySelector("#answer-editor-close")
+  ?.addEventListener("click", closeAnswerEditor);
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && answerEditorPanel && !answerEditorPanel.hidden) {
+    closeAnswerEditor();
+  }
+});
+
+// The customizations every chart frame is built with. The renderer copies its view config
+// once, when it starts, but keeps this same object. So a theme change sets `style` on it,
+// and never replaces it. That themes every frame created from then on - the toggle
+// re-creates the frames already on screen (see AnswerFrame). Light leaves `style` unset, so
+// ThoughtSpot's own default styling applies untouched. It is not set in init() on purpose:
+// init() runs once, so a theme set there could never change.
+const embedCustomizations: CustomisationsInterface = {};
+
+// Set by App, which knows the open chat. The next message tells the agent about the edit.
+let onChartEdited = () => {};
+
 const embedViewConfig: AutoMCPFrameRendererViewConfig = {
   frameParams: {
     height: "600px",
   },
+  customizations: embedCustomizations,
+  // Edit on a chart opens the ThoughtSpot answer editor in this app's own full-page panel
+  // (#answer-editor-panel in index.html, styled in App.css). The SDK puts the editor
+  // in it and takes it out again; the app only shows and hides the panel. The chart
+  // refreshes by itself after a save.
+  ...(answerEditor ? { answerEditContainer: answerEditor } : {}),
+  onEditStart: () => showAnswerEditor(true),
+  onEditEnd: ({ status, error }) => {
+    showAnswerEditor(false);
+    if (status === "saved") onChartEdited();
+    if (status === "failed") console.error("Could not edit the chart:", error);
+  },
 };
 
 const setEmbedTheme = (theme: Theme) => {
-  embedViewConfig.customizations =
-    theme === "dark" ? embedDarkCustomizations : undefined;
+  embedCustomizations.style =
+    theme === "dark" ? embedDarkCustomizations.style : undefined;
 };
 setEmbedTheme(getTheme());
 // Registered before React subscribes to the theme, so the frames the next render creates
@@ -245,7 +329,7 @@ import.meta.hot?.dispose(() => {
 /**
  * Add one streamed step to a turn's work. Reasoning arrives a few words per event,
  * so a `thought` continues the previous one - the server's `append_work` applies the
- * same rule, so a replayed turn matches what streamed live.
+ * same rule, so a reopened turn matches what streamed live.
  */
 const appendWork = (work: WorkStep[], step: WorkStep): WorkStep[] => {
   const last = work[work.length - 1];
@@ -254,13 +338,7 @@ const appendWork = (work: WorkStep[], step: WorkStep): WorkStep[] => {
   }
   return [
     ...work,
-    {
-      kind: step.kind,
-      text: step.text,
-      query: step.query,
-      iframe_url: step.iframe_url,
-      frame_params: step.frame_params,
-    },
+    { kind: step.kind, text: step.text, query: step.query, iframe_url: step.iframe_url },
   ];
 };
 
@@ -272,7 +350,7 @@ type WorkRow =
 
 const workRows = (work: WorkStep[]): WorkRow[] => {
   const rows: WorkRow[] = [];
-  // A query's position among the turn's queries is how the server finds it again.
+  // A query's position among the turn's queries, its key in the list
   let queryIndex = 0;
   for (const step of work) {
     const text = step.text.trim();
@@ -314,101 +392,13 @@ const stepIcon = (text: string): keyof typeof ICON_PATHS => {
 };
 
 /**
- * The Analytics Agent's steps behind an answer, collapsed until asked for. Queries
- * are shown as text, never as charts: only the settled answer is a real one.
+ * The chart for one query the Agent tried, rendered from its `iframe_url` like an
+ * answer's - live or stored alike. Nothing is shown for a step without one.
  */
-/** Where a stored turn's thinking answers are loaded from. */
-interface WorkSource {
-  conversationId: string | null;
-  /** The ThoughtSpot session the stored turn came from. */
-  sessionId: string | null;
-  answerIds: string[];
-}
-
-/**
- * In-flight and finished thinking-answer loads, by conversation and answer id.
- * Loading re-runs the answer on ThoughtSpot and takes tens of seconds, so a
- * remount (React StrictMode, reopening the row) must not start it again.
- */
-const workAnswerLoads = new Map<string, Promise<FrameParams>>();
-
-const loadWorkAnswer = (
-  conversationId: string,
-  answerId: string,
-  sessionId: string | null,
-) => {
-  const key = `${conversationId}/${sessionId ?? ""}/${answerId}`;
-  let load = workAnswerLoads.get(key);
-  if (!load) {
-    const query = sessionId ? `?session_id=${encodeURIComponent(sessionId)}` : "";
-    load = fetch(
-      `${HISTORY_URL}/${conversationId}/work-answers/${encodeURIComponent(answerId)}${query}`,
-    ).then(async (response) => {
-      if (!response.ok) throw new Error(String(response.status));
-      return ((await response.json()) as { frame_params: FrameParams }).frame_params;
-    });
-    // A failure is not kept, so expanding the row again retries.
-    load.catch(() => workAnswerLoads.delete(key));
-    workAnswerLoads.set(key, load);
-  }
-  return load;
-};
-
-/**
- * The chart for one query the Agent tried. A live step carries its URL. A stored
- * one does not - it would have expired - so the server loads that thinking answer
- * again by its position. Thinking answers are outside the SDK's stored-answer
- * index, which counts only settled answers, so they cannot use that path.
- */
-function WorkQueryChart({
-  step,
-  index,
-  source,
-}: {
-  step: WorkStep;
-  index: number;
-  source: WorkSource;
-}) {
+function WorkQueryChart({ step }: { step: WorkStep }) {
   const theme = useTheme();
-  const liveSrc = answerSrc(step, null);
-  const answerId = source.answerIds[index];
-  const conversationId = source.conversationId;
-  const sessionId = source.sessionId;
-  const [resolved, setResolved] = useState<FrameParams | null>(null);
-  const [failed, setFailed] = useState(false);
-  // Bumped by Retry to run the load again; the failed load is already evicted.
-  const [attempt, setAttempt] = useState(0);
-
-  useEffect(() => {
-    if (liveSrc || !conversationId || !answerId) return;
-    let cancelled = false;
-    setFailed(false);
-    loadWorkAnswer(conversationId, answerId, sessionId)
-      .then((frame_params) => {
-        if (!cancelled) setResolved(frame_params);
-      })
-      .catch(() => !cancelled && setFailed(true));
-    return () => {
-      cancelled = true;
-    };
-  }, [liveSrc, conversationId, sessionId, answerId, step, attempt]);
-
-  const html = liveSrc
-    ? answerHtml(step, null, theme)
-    : resolved && answerHtml({ ...step, frame_params: resolved }, null, theme);
-  // Nothing to load: a stored step ThoughtSpot has no answer for.
-  if (!liveSrc && (!conversationId || !answerId)) return null;
-  if (failed) {
-    return (
-      <p className="work-chart-note">
-        Could not load this chart.{" "}
-        <button className="work-retry" onClick={() => setAttempt((n) => n + 1)}>
-          Retry
-        </button>
-      </p>
-    );
-  }
-  if (!html) return <p className="work-chart-note">Loading chart…</p>;
+  const html = answerHtml(step, theme);
+  if (!html) return null;
   return (
     <div className="work-chart">
       <AnswerFrame key={html} html={html} />
@@ -420,13 +410,7 @@ function WorkQueryChart({
  * One "Visualized data" row. Its charts mount the first time it is expanded, and
  * stay mounted after - closing and reopening must not load them again.
  */
-function WorkQueries({
-  queries,
-  source,
-}: {
-  queries: { step: WorkStep; index: number }[];
-  source: WorkSource;
-}) {
+function WorkQueries({ queries }: { queries: { step: WorkStep; index: number }[] }) {
   const [opened, setOpened] = useState(false);
   const count = queries.length;
   return (
@@ -442,22 +426,15 @@ function WorkQueries({
         <div key={index} className="work-query">
           {step.text && <div className="work-query-title">{step.text}</div>}
           {step.query && <code>{step.query}</code>}
-          {opened && <WorkQueryChart step={step} index={index} source={source} />}
+          {opened && <WorkQueryChart step={step} />}
         </div>
       ))}
     </details>
   );
 }
 
-function ShowWork({
-  work,
-  finished,
-  source,
-}: {
-  work: WorkStep[];
-  finished: boolean;
-  source: WorkSource;
-}) {
+/** The Analytics Agent's steps behind an answer, collapsed until asked for. */
+function ShowWork({ work, finished }: { work: WorkStep[]; finished: boolean }) {
   const rows = workRows(work);
   if (!rows.length) return null;
   return (
@@ -495,7 +472,7 @@ function ShowWork({
               <span className="work-marker">
                 <WorkIcon name="chart" />
               </span>
-              <WorkQueries queries={row.queries} source={source} />
+              <WorkQueries queries={row.queries} />
             </li>
           );
         })}
@@ -514,55 +491,16 @@ const escapeAttr = (value: unknown) =>
   String(value ?? "").replace(/&/g, "&amp;").replace(/"/g, "&quot;");
 
 /**
- * The `src` to hand the auto-frame renderer for one answer.
- *
- * A live answer carries the `iframe_url` the MCP server just produced. A stored
- * one does not: those URLs embed a session that expires in about 8 hours, so the
- * server never persists them. Instead we point the renderer at the answer's
- * session and its position in that session, and it resolves a current URL -
- * re-running the chart against today's data, which is why it also gets the
- * stale-data notice. The answer's own session wins over the chat's: after an Org
- * switch, one chat holds answers from more than one session.
- */
-const answerSrc = (
-  answer: Answer,
-  conversationSessionId: string | null,
-): string | null => {
-  // Digested MCP updates carry a ready-made URL.
-  if (answer.iframe_url) return answer.iframe_url;
-
-  const url = new URL("/v2/", import.meta.env.VITE_TS_HOST);
-  url.searchParams.set("tsmcp", "true");
-
-  // Raw MCP updates carry the ids instead, so we assemble the embed route here.
-  const p = answer.frame_params;
-  if (p?.session_id) {
-    const hash = new URLSearchParams({
-      sessionId: p.session_id,
-      genNo: String(p.gen_no),
-      acSessionId: String(p.ac_session_id),
-      acGenNo: String(p.ac_gen_no),
-    });
-    return `${url.toString()}#/embed/conv-assist-answer?${hash.toString()}`;
-  }
-
-  // A stored answer has neither - the SDK resolves it from its session.
-  const sessionId = answer.analytical_session_id || conversationSessionId;
-  if (!sessionId || answer.answer_index == null) return null;
-  url.searchParams.set("tsmcpConversationId", sessionId);
-  url.searchParams.set("tsmcpAnswerIndex", String(answer.answer_index));
-  return url.toString();
-};
-
-/**
  * What the placeholder iframe shows until the renderer swaps it for the real embed.
  *
  * `srcdoc` takes precedence over `src`, so the browser never loads `src` itself - the
- * renderer only reads it. Without this the placeholder loads ThoughtSpot directly and
- * unauthenticated: ThoughtSpot redirects it to the SSO login page, which refuses to be
- * framed, and the frame shows an error with CSP violations in the console for as long
- * as resolving the answer takes. For a stored answer that is one ThoughtSpot round trip
- * to look up the conversation and another to load the answer - 25s+ on a loaded cluster.
+ * renderer only reads it. Without one, the frame would load ThoughtSpot directly and
+ * unauthenticated, and show its login page or an error until the swap. That can take a
+ * while: an answer older than its session lifetime is regenerated first, which re-runs
+ * its query - 25s+ on a loaded cluster.
+ *
+ * The SDK adds a plain placeholder to a frame that has none, and keeps one the host
+ * sets - this one is set so it matches the app's theme.
  */
 const placeholderDoc = (theme: Theme) =>
   `<!doctype html><html style="color-scheme:${theme}"><body style="margin:0;` +
@@ -578,14 +516,9 @@ const placeholderDoc = (theme: Theme) =>
  * the markup, and callers key AnswerFrame by it: the toggle re-creates every frame, and
  * the renderer builds each again with the new palette.
  */
-const answerHtml = (
-  answer: Answer,
-  conversationSessionId: string | null,
-  theme: Theme,
-) => {
-  const src = answerSrc(answer, conversationSessionId);
-  if (!src) return "";
-  return `<iframe src="${escapeAttr(src)}" srcdoc="${escapeAttr(
+const answerHtml = (answer: Answer, theme: Theme) => {
+  if (!answer.iframe_url) return "";
+  return `<iframe src="${escapeAttr(answer.iframe_url)}" srcdoc="${escapeAttr(
     placeholderDoc(theme),
   )}" title="${escapeAttr(
     answer.title || "ThoughtSpot answer",
@@ -600,8 +533,8 @@ const answerHtml = (
  * `dangerouslySetInnerHTML`. React re-applies that prop whenever it receives a new
  * object, and a fresh `{ __html }` literal is a new object on every render of the message
  * list - each keystroke, each streamed delta. Every re-application throws the embed away
- * and the renderer resolves the answer again from scratch: two ThoughtSpot calls per
- * chart, and a stored answer's take tens of seconds.
+ * and the renderer renders the answer again from scratch - and for an answer it has to
+ * regenerate, that re-runs the query and takes tens of seconds.
  *
  * So the prop object is created once per mount and kept in state (which also survives
  * dev Fast Refresh). Callers key this by `html`, so a different answer gets a fresh
@@ -647,18 +580,16 @@ function App() {
   const [isLoading, setIsLoading] = useState(false);
   const [status, setStatus] = useState("");
   const [responseId, setResponseId] = useState<string | null>(null);
-  // ThoughtSpot analytical session for the open conversation. Only a reopened
-  // chat needs it - live answers arrive with a URL already attached.
-  const [sessionId, setSessionId] = useState<string | null>(null);
   // Chat history. `historyAvailable` stays false against a backend without the
   // /api/conversations endpoints, and the sidebar simply isn't rendered.
   const [conversations, setConversations] = useState<ConversationSummary[]>([]);
   const [historyAvailable, setHistoryAvailable] = useState(false);
-  // The stored chat being fetched. Opening one waits on ThoughtSpot (the server
-  // reconciles its answers against the live conversation), so it can take seconds.
+  // The stored chat being fetched.
   const [openingId, setOpeningId] = useState<string | null>(null);
   // Bumped on every open / new chat, so only the latest request's response lands.
   const openRequestRef = useRef(0);
+  // Chats with a chart edit the agent has not been told about. "" is a chat with no id yet.
+  const editedChatsRef = useRef(new Set<string>());
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
@@ -680,9 +611,15 @@ function App() {
     refreshConversations();
   }, [refreshConversations]);
 
-  // Reopen a stored conversation. Stored turns carry their answers, so the charts
-  // come back as embeds rather than as text - resolved live, since the stored
-  // answers deliberately carry no URL. See answerSrc.
+  useEffect(() => {
+    onChartEdited = () => editedChatsRef.current.add(responseId ?? "");
+    return () => {
+      onChartEdited = () => {};
+    };
+  }, [responseId]);
+
+  // Reopen a stored conversation. Stored turns keep each chart's `iframe_url`, so the
+  // charts come back as embeds, rendered from the same URLs as when they streamed.
   const openConversation = useCallback(
     async (id: string) => {
       if (isLoading) return;
@@ -701,12 +638,9 @@ function App() {
             content: turn.content,
             answers: turn.answers || [],
             work: turn.work || [],
-            workAnswerIds: turn.work_answer_ids || [],
-            sessionId: turn.analytical_session_id || null,
           })),
         );
         setResponseId(data.id);
-        setSessionId(data.analytical_session_id || null);
         setStatus("");
       } catch (error) {
         if (request !== openRequestRef.current) return;
@@ -758,6 +692,10 @@ function App() {
     if (!input.trim() || isLoading || openingId) return;
 
     const userMessage = input.trim();
+    const editedChats = editedChatsRef.current;
+    const chartsEdited = editedChats.has(responseId ?? "") || editedChats.has("");
+    editedChats.delete(responseId ?? "");
+    editedChats.delete("");
     setInput("");
     setIsLoading(true);
     setStatus("Thinking...");
@@ -775,6 +713,7 @@ function App() {
         body: JSON.stringify({
           message: userMessage,
           response_id: responseId,
+          charts_edited: chartsEdited,
         }),
       });
 
@@ -820,15 +759,14 @@ function App() {
               // An answer the Analytics Agent produced. The server streams these as
               // soon as they arrive, so charts appear while the agent is still working.
               case "answer": {
-                // Raw MCP updates have no `iframe_url`, so an answer is renderable
-                // as long as a src can be built from what it does carry.
-                const src = answerSrc(data, null);
+                // An answer without a URL has no chart to show.
+                const src = data.iframe_url;
                 if (!src) break;
                 setMessages((prev) => {
                   const updated = [...prev];
                   const last = updated[updated.length - 1];
                   const answers = last.answers || [];
-                  if (answers.some((a) => answerSrc(a, null) === src)) return prev;
+                  if (answers.some((a) => a.iframe_url === src)) return prev;
                   updated[updated.length - 1] = {
                     ...last,
                     answers: [...answers, data],
@@ -875,6 +813,7 @@ function App() {
         }
       }
     } catch (error) {
+      if (chartsEdited) editedChats.add(responseId ?? "");
       setMessages((prev) => {
         const updated = [...prev];
         if (updated.length > 0) {
@@ -905,7 +844,6 @@ function App() {
     setOpeningId(null);
     setMessages([]);
     setResponseId(null);
-    setSessionId(null);
     setStatus("");
     setInput("");
   };
@@ -1009,30 +947,27 @@ function App() {
                             work={msg.work}
                             // The last turn is still streaming while a send is in flight.
                             finished={!(isLoading && i === messages.length - 1)}
-                            source={{
-                              conversationId: responseId,
-                              sessionId: msg.sessionId || null,
-                              answerIds: msg.workAnswerIds || [],
-                            }}
                           />
                         )}
-                        {(msg.answers || []).map((answer) => (
-                          <figure
-                            className="answer"
-                            // Live answers are keyed by URL; stored ones have no
-                            // URL, so their position in the conversation is the
-                            // stable identity.
-                            key={answer.iframe_url || `answer-${answer.answer_index}`}
-                          >
-                            {answer.title && (
-                              <figcaption>{answer.title}</figcaption>
-                            )}
-                            {(() => {
-                              const html = answerHtml(answer, sessionId, theme);
-                              return <AnswerFrame key={html} html={html} />;
-                            })()}
-                          </figure>
-                        ))}
+                        {(msg.answers || []).map((answer, index) => {
+                          const html = answerHtml(answer, theme);
+                          return (
+                            <figure className="answer" key={answer.iframe_url ?? index}>
+                              {answer.title && (
+                                <figcaption>{answer.title}</figcaption>
+                              )}
+                              {html ? (
+                                <AnswerFrame key={html} html={html} />
+                              ) : (
+                                // Saved before this app stored each chart's URL.
+                                <p className="answer-unavailable">
+                                  This chart is no longer available. Ask the question
+                                  again to get a new one.
+                                </p>
+                              )}
+                            </figure>
+                          );
+                        })}
                         {msg.content ? (
                           // rehypeRaw so an <iframe> the model emits itself still renders.
                           <ReactMarkdown
