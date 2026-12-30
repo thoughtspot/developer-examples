@@ -561,8 +561,10 @@ Presenting answers:
 - Every `answer` update is ALREADY rendered in the UI as an interactive ThoughtSpot chart,
   in the order it was returned. Do not emit <iframe> tags, image links, or a markdown table
   that restates the chart.
-- Refer to an answer by its title, and add the insight the chart does not show on its own -
+- Refer to an answer by its title, and add an insight from the data the tools returned -
   the trend, the outlier, the "so what".
+- Use only numbers and names that the tools returned. You cannot see the chart, so never guess
+  or estimate what else it shows. If a result has few numbers, write less.
 
 Style: short markdown. Lead with the answer, then at most three bullets. No preamble."""
 
@@ -911,10 +913,14 @@ async def autopoll_session_updates(
     consolidated = {
         "session_updates": strip_rendered_answers(merge_text_chunks(updates)),
         "is_done": is_done,
+        # Repeats a SYSTEM_PROMPT rule: with only one of the two, the model more often made up
+        # the rows that only the chart shows.
+        "note": "You cannot see the chart. Report only the numbers and names in this result; "
+        "the user can read the rest from the chart.",
     }
     if not is_done:
-        consolidated["note"] = (
-            "The Analytics Agent did not finish within the polling timeout. "
+        consolidated["note"] += (
+            " The Analytics Agent did not finish within the polling timeout. "
             "Summarize what arrived and offer to retry."
         )
     return json.dumps(consolidated), False
