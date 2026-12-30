@@ -196,15 +196,19 @@ document.addEventListener("keydown", (event) => {
   }
 });
 
-// The view config every chart frame is built from. The renderer reads it each time it
-// creates a frame, so setting `customizations` here themes every frame created from then
-// on - the toggle re-creates the frames already on screen (see AnswerFrame). Light leaves
-// it unset, so ThoughtSpot's own default styling applies untouched. It is not set in
-// init() on purpose: init() runs once, so a theme set there could never change.
+// The customizations every chart frame is built with. The renderer copies its view config
+// once, when it starts, but keeps this same object. So a theme change sets `style` on it,
+// and never replaces it. That themes every frame created from then on - the toggle
+// re-creates the frames already on screen (see AnswerFrame). Light leaves `style` unset, so
+// ThoughtSpot's own default styling applies untouched. It is not set in init() on purpose:
+// init() runs once, so a theme set there could never change.
+const embedCustomizations: CustomisationsInterface = {};
+
 const embedViewConfig: AutoMCPFrameRendererViewConfig = {
   frameParams: {
     height: "600px",
   },
+  customizations: embedCustomizations,
   // Edit on a chart opens the ThoughtSpot answer editor in this app's own full-page panel
   // (#answer-editor-panel in index.html, styled in App.css). The SDK puts the editor
   // in it and takes it out again; the app only shows and hides the panel. The chart
@@ -215,8 +219,8 @@ const embedViewConfig: AutoMCPFrameRendererViewConfig = {
 };
 
 const setEmbedTheme = (theme: Theme) => {
-  embedViewConfig.customizations =
-    theme === "dark" ? embedDarkCustomizations : undefined;
+  embedCustomizations.style =
+    theme === "dark" ? embedDarkCustomizations.style : undefined;
 };
 setEmbedTheme(getTheme());
 // Registered before React subscribes to the theme, so the frames the next render creates
