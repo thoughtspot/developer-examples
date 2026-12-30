@@ -88,12 +88,13 @@ if not TS_HOST:
 # `/token/*` is the static-bearer-token transport (`/bearer/*` is legacy and frozen on the
 # older v1 toolset). `latest` tracks the newest toolset, so a ThoughtSpot release can change
 # the tools and the update shape under this app - set TS_MCP_API_VERSION to a release date
-# (e.g. 2026-05-01) to pin it. A `beta` version uses SpotterX on clusters that have it
+# (e.g. 2026-10-02) to pin it. A `beta` version uses SpotterX on clusters that have it
 # enabled, and Spotter 3 otherwise; this app reads both the same way.
 #
 # Append `&enable-raw-session-updates=true` to TS_MCP_URL to stream the Agent's own updates
 # instead of the server's digested ones (see "Session updates"). Spotter 3 only: SpotterX's
-# raw updates are a different event format, which this app does not read.
+# raw updates are a different event format, which this app does not read. Chart editing is
+# not supported with raw updates.
 MCP_API_VERSION = os.getenv("TS_MCP_API_VERSION", "latest")
 MCP_URL = os.getenv(
     "TS_MCP_URL",

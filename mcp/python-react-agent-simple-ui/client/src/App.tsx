@@ -195,7 +195,10 @@ const embedViewConfig: AutoMCPFrameRendererViewConfig = {
   // refreshes by itself after a save.
   ...(answerEditor ? { answerEditContainer: answerEditor } : {}),
   onEditStart: () => showAnswerEditor(true),
-  onEditEnd: () => showAnswerEditor(false),
+  onEditEnd: ({ status, error }) => {
+    showAnswerEditor(false);
+    if (status === "failed") console.error("Could not edit the chart:", error);
+  },
 };
 
 const setEmbedTheme = (theme: Theme) => {
