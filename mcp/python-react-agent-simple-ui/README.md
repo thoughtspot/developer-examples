@@ -390,8 +390,8 @@ This is the big picture, with no code. The developer detail follows.
 
 The new SDK also accepts a saved `iframe_url`, so you do not have to count charts. Save the link exactly as the MCP server returned it, and put it in an iframe again when the chat is reopened:
 
-- The chart shows the user's latest saved edit. You do not need to update the link after an edit.
-- A chart opened more than 7 hours after it was made runs again on current data, so its numbers can change. The SDK adds a tooltip that says so. Change its text with `staleAnswerNoticeText`, or turn it off with `suppressStaleAnswerNotice`.
+- The chart shows the latest saved edit to the person who asked the question. You do not need to update the link after an edit. In a shared chat, others may see the original chart, or an error after 7 hours.
+- A chart opened more than 7 hours after it was made runs again on current data, and an edited chart can run again sooner. Its numbers can change. The SDK adds a tooltip that says so to charts older than 7 hours. Change its text with `staleAnswerNoticeText`, or turn it off with `suppressStaleAnswerNotice`.
 - The link must have `tsmcpConvId` and `tsmcpCreatedAt` in it. The MCP server adds both. A link saved without them stops working after about 8 hours.
 - A chart that cannot be loaded shows "This answer could not be loaded." Change the text with `unresolvedAnswerNoticeText`.
 
@@ -697,8 +697,10 @@ Users can change a chart without leaving your app. For example, a sales manager 
 
 - ThoughtSpot Cloud 26.12.0.cl or later, with answer editing turned on. Ask your ThoughtSpot contact to turn it on for you.
 - A Visual Embed SDK release that has `answerEditContainer`. Versions up to 1.55.2 do not have it.
+- **Cookieless sign-in** (`AuthType.TrustedAuthTokenCookieless`). Other sign-in types are not supported for chart editing.
 - The **Can use Spotter** privilege for every user who will edit.
-- MCP `api-version` `2026-12-30` or later, or `latest`. For the agent to see edits, the user also needs the privilege to download data.
+- MCP `api-version` `2026-10-02` or later, or `latest`.
+- The privilege to download data, for users whose agent should see their edits. The agent needs it to call `get_data`.
 
 **1. Add an empty element for the editor.** In this example it is `#answer-editor-panel` in `client/index.html`, styled in `App.css`. It is outside the React root, so a re-render never touches the editor. Give `#answer-editor` a height, because the editor fills it.
 
@@ -712,11 +714,24 @@ Users can change a chart without leaving your app. For example, a sales manager 
 **2. Give it to the renderer.** The SDK opens the editor in the element, takes it out when the user is done, and updates the chart after a save. Your app only shows and hides the panel.
 
 ```js
+import { init, startAutoMCPFrameRenderer, AuthType, Action } from "@thoughtspot/visual-embed-sdk";
+
+init({
+  thoughtSpotHost: "https://your-company.thoughtspot.cloud",
+  authType: AuthType.TrustedAuthTokenCookieless,
+  // Your server must return a new token on every call
+  getAuthToken: async () => {
+    const response = await fetch("/api/ts-token");
+    return (await response.json()).token;
+  },
+});
+
 const panel = document.getElementById("answer-editor-panel");
 const editor = document.getElementById("answer-editor");
 
 startAutoMCPFrameRenderer({
   frameParams: { height: "600px" },
+  // hiddenActions: [Action.Edit], // editing off
   answerEditContainer: editor,
   onEditStart: () => { panel.hidden = false; },
   onEditEnd: ({ status, error }) => {
@@ -741,13 +756,15 @@ document.getElementById("answer-editor-close").addEventListener("click", () => {
 |--------|---------|
 | `saved` | The user clicked Done and the edit was saved. |
 | `unchanged` | The user clicked Done without changing anything. |
-| `discarded` | The user clicked Discard, or left with your close button. After the close button, it arrives on the next Edit click. |
+| `discarded` | The user clicked Discard, or left with your close button. The close button does not trigger `onEditEnd` right away: it runs on the next Edit click. |
 | `failed` | The editor could not open. The reason is in `error`. |
 
 Good to know:
 
 - **Edit inside the chart's own frame.** Leave out `answerEditContainer`. The editor needs room, so this suits large frames. `onEditEnd` then runs only after a save, and `onEditStart` does not run.
 - **Turn editing off.** Pass `hiddenActions: [Action.Edit]`.
+- **Only the person who asked sees an edit.** In a shared chat, others may see the original chart, or an error after 7 hours.
+- **Charts can run again on current data.** This happens to every chart opened more than 7 hours after it was made. An edited chart can run again sooner. Its numbers can change.
 - **The agent is not told about an edit.** When it calls `get_data` again with the same `answer_id`, it gets the edited rows.
 - **Look the element up before any chat renders**, as `App.tsx` does. Chat messages can contain HTML, so a later lookup by id could match something inside a message.
 
