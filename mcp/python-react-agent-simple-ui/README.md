@@ -12,6 +12,7 @@ questions:
   - How do I poll get_session_updates for a ThoughtSpot analytical session?
   - How do I pin the ThoughtSpot MCP api-version?
   - How do I integrate the ThoughtSpot MCP server into my own application?
+  - How do I let users edit ThoughtSpot MCP charts in my app?
 -->
 
 # Python Agent with Simple React UI
@@ -63,7 +64,7 @@ This example is meant to be copied from. The steps below are the path from "Thou
 #### 1. Prepare ThoughtSpot and Anthropic
 
 - **A trusted-authentication secret key**, so your backend can mint tokens: *Develop > Customizations > Security Settings > Trusted authentication*. (A username + password also works for a demo, but MFA-enabled instances reject it.)
-- **Your app's origin allowlisted for embedding.** The charts render in a ThoughtSpot iframe, and the cluster's CSP `frame-ancestors` must include the origin your UI is served from - otherwise the browser blocks the embed. This example's dev server is pinned to `http://localhost:8000` for exactly that reason (`client/vite.config.js`). See the [security settings docs](https://developers.thoughtspot.com/docs/security-settings) for CSP and CORS allowlists.
+- **Your app's origin allowlisted for embedding.** The charts render in a ThoughtSpot iframe, and the cluster's CSP `frame-ancestors` must include the origin your UI is served from - otherwise the browser blocks the embed. This example's dev server is pinned to `http://localhost:8000` for exactly that reason (`client/vite.config.js`). Add the origin to the CORS allowlist too: the SDK calls the cluster from the browser, for example to find a saved edit. See the [security settings docs](https://developers.thoughtspot.com/docs/security-settings) for both allowlists.
 - **An Anthropic API key** for the agent.
 
 #### 2. Mint ThoughtSpot tokens on your server
@@ -114,11 +115,15 @@ init({
 startAutoMCPFrameRenderer({ frameParams: { height: "600px" } });
 ```
 
-Then put an `<iframe src="{iframe_url}" srcdoc="Loading chart…">` wherever an answer belongs - the renderer does the rest. The `srcdoc` keeps the browser from loading the URL unauthenticated before the swap (see [Chart rendering](#chart-rendering-with-startautomcpframerenderer)).
+> **New SDK:** in this README, "the new SDK" means the first Visual Embed SDK release that has `answerEditContainer`. Versions up to 1.55.2 do not have it.
+
+Then put an `<iframe src="{iframe_url}" srcdoc="Loading chart…">` wherever an answer belongs - the renderer does the rest. The `srcdoc` is what the frame shows until the swap; without one, the new SDK shows its own loading placeholder (see [Chart rendering](#chart-rendering-with-startautomcpframerenderer)).
+
+To let users change a chart and save the edit, add an element for the editor and pass it as `answerEditContainer` (see [Let users edit charts](#let-users-edit-charts)).
 
 #### 7. (Optional) Persist chat history
 
-Store the raw model messages, the `analytical_session_id`, and **one placeholder per answer holding only the session that produced it** - not its title or its `iframe_url`, which expires with the ThoughtSpot answer (about 8 hours). On replay, the SDK resolves a current chart from the answer's session id and its index in that session. For the big picture, start with [How chat history works](#how-chat-history-works).
+Store the raw model messages, the `analytical_session_id`, and **one placeholder per answer holding only the session that produced it**. On replay, the SDK resolves a current chart from the answer's session id and its index in that session. With the new SDK, your app can save each `iframe_url` instead, which is simpler (see [Saving the chart link instead](#saving-the-chart-link-instead)). For the big picture, start with [How chat history works](#how-chat-history-works).
 
 #### 8. Production checklist
 
@@ -379,7 +384,18 @@ This is the big picture, with no code. The developer detail follows.
 | For each reply: the session it used, and how many questions it sent to it | ThoughtSpot stores one message per question. The count says which of the session's messages belong to which reply. |
 | For each chart: a placeholder holding its session id | So each chart is looked up in its own notebook. |
 
-**What NOT to save:** the chart link (`iframe_url`) or the chart title. A chart link stops working after about 8 hours, so a saved link shows an error tomorrow. (In this example, the saved copy of the AI's own working notes, `claude_messages`, can still contain chart titles from ThoughtSpot's replies. Only what the screen shows, the `turns` table, leaves them out.)
+**What this example does not save:** the chart link (`iframe_url`) or the chart title. (The saved copy of the AI's own working notes, `claude_messages`, can still contain chart titles from ThoughtSpot's replies. Only what the screen shows, the `turns` table, leaves them out.)
+
+#### Saving the chart link instead
+
+The new SDK also accepts a saved `iframe_url`, so you do not have to count charts. Save the link exactly as the MCP server returned it, and put it in an iframe again when the chat is reopened:
+
+- The chart shows the user's latest saved edit. You do not need to update the link after an edit.
+- A chart opened more than 7 hours after it was made runs again on current data, so its numbers can change. The SDK adds a tooltip that says so. Change its text with `staleAnswerNoticeText`, or turn it off with `suppressStaleAnswerNotice`.
+- The link must have `tsmcpConvId` and `tsmcpCreatedAt` in it. The MCP server adds both. A link saved without them stops working after about 8 hours.
+- A chart that cannot be loaded shows "This answer could not be loaded." Change the text with `unresolvedAnswerNoticeText`.
+
+This example still saves the session id and counts, which works too. Reopened chats show saved edits either way.
 
 #### A chat can span several sessions (Orgs)
 
@@ -455,7 +471,7 @@ This example does the counting for you, in `reconcile_answers()` in [`server/cla
 
 ### If you save replies as HTML
 
-Some apps save each reply as one HTML string, with the chart `<iframe>` inside it. That works too. Save the HTML with a **placeholder** where the chart link was, then swap in a fresh link when the chat is reopened.
+Some apps save each reply as one HTML string, with the chart `<iframe>` inside it. That works too. With the new SDK you can keep the original `iframe_url` in the saved HTML (see [Saving the chart link instead](#saving-the-chart-link-instead)). The steps below are for older SDKs, or for links without `tsmcpConvId`. Save the HTML with a **placeholder** where the chart link was, then swap in a fresh link when the chat is reopened.
 
 **When saving a reply:** (build the saved HTML from the AI's reply, before the charts load. Do not copy it from the page afterwards: the SDK has already replaced the links by then.)
 
@@ -517,7 +533,7 @@ def to_display_html(html: str, ts_host: str, conversation_id: str) -> str:
 Good to know:
 
 - **Why work out the number when saving, not later?** The saved HTML holds only the charts the user actually saw. Numbering them from ThoughtSpot's list at save time keeps each number right, even if an earlier reply was cut off.
-- **Add `srcdoc="Loading chart…"` to the iframe.** Without it, the browser tries to open the link itself before the SDK takes over, and shows a login error for a few seconds.
+- **Add `srcdoc="Loading chart…"` to the iframe.** It is what the user sees until the chart is ready. Without it, the new SDK shows its own loading placeholder; with an older SDK, the browser opens the link itself and shows a login error for a few seconds.
 - **Chart shows "not logged in"?** The iframe must keep `tsmcp=true` in its link, and the SDK must be running on the page. Otherwise the browser opens ThoughtSpot itself, with no login. Also check that your site is on ThoughtSpot's CORS and frame-ancestors allowlists. See [Troubleshooting](#troubleshooting).
 - **Only links on your own ThoughtSpot address** should be turned back into charts. Treat anything else in saved HTML as untrusted.
 
@@ -548,7 +564,7 @@ Two tables, because the browser and the model need different things:
 | `conversations` | `id`, `title`, `created_at`, `updated_at` | The sidebar list. `title` is the first line of the first user message. |
 | | `analytical_session_id` | The ThoughtSpot session, so a reopened conversation continues in the same one. |
 | | `claude_messages` | The **raw** Claude message list — `tool_use` / `tool_result` / `thinking` blocks included — replayed into the next request so follow-ups keep full context after a restart. |
-| `turns` | `role`, `content`, `answers`, `work` | What the UI renders. `answers` holds one placeholder per chart with only its `analytical_session_id` - **not** its `iframe_url` (expires with the ThoughtSpot answer, about 8 hours) or title. `work` holds the Analytics Agent's steps for **Show work**; `db_init()` adds the column to databases created before it existed. |
+| `turns` | `role`, `content`, `answers`, `work` | What the UI renders. `answers` holds one placeholder per chart with only its `analytical_session_id` - not its `iframe_url` or title. `work` holds the Analytics Agent's steps for **Show work**; `db_init()` adds the column to databases created before it existed. |
 | | `analytical_session_id` | The session this reply came from (assistant turns). A chat can span sessions after an Org switch. `db_init()` adds the column to older databases and fills it once from the chat's session. |
 | | `ts_message_counts` | JSON `{session id: questions}`: the questions ThoughtSpot accepted from this reply, per session. ThoughtSpot stores one message per question, and a reply can ask none (a greeting), several (the agent retries) or two sessions (an Org switch mid-reply), so `reconcile_answers()` pairs replies with messages by these counts. They are counted as each question is accepted (the `session_message` event), so a turn that fails or is cancelled afterwards still records them. Rows saved before this column existed have none and count as one question to the reply's session. |
 
@@ -614,7 +630,7 @@ python-react-agent-simple-ui/
 │   ├── package.json                                               # Node dependencies; `npm run typecheck`
 │   ├── tsconfig.json                                              # TypeScript config (type-check only; Vite builds)
 │   ├── vite.config.js                                             # Vite config with API proxy + envDir
-│   ├── index.html                                                 # HTML entry point
+│   ├── index.html                                                 # HTML entry point, and the panel the chart editor opens in
 │   └── src/
 │       ├── main.tsx                                               # React entry point
 │       ├── App.tsx                                                # Chat UI component
@@ -632,6 +648,7 @@ The React client is shared across both backends:
 - Reads the SSE stream with `fetch` + the `ReadableStream` API
 - Renders assistant text as **markdown** (tables, code blocks, and raw HTML via `rehypeRaw`)
 - Renders ThoughtSpot charts from `answer` events as auto-upgraded embeds
+- Lets users **edit a chart** in a full-page panel and save the edit (see [Let users edit charts](#let-users-edit-charts))
 - Shows **real-time status** — Claude thinking, tool calls, and Analytics Agent progress
 - Shows a collapsible **Show work** section with the Analytics Agent's steps, reasoning and tried queries, when the backend sends `work` events
 - Tracks `response_id` across turns for multi-turn continuity
@@ -670,11 +687,73 @@ Keep that prop object stable. An inline `dangerouslySetInnerHTML={{ __html: ... 
 
 `answerHtml()` builds the `<iframe>` from `answerSrc()`: the live `iframe_url` when there is one, else an embed route from `frame_params`, else - for a stored answer - `tsmcpConversationId` plus `tsmcpAnswerIndex`.
 
-The placeholder iframe also carries a `srcdoc` ("Loading chart…"). `srcdoc` takes precedence over `src`, so the browser never loads the placeholder's ThoughtSpot URL itself - the renderer only reads it. Without it the placeholder loads ThoughtSpot unauthenticated until the swap: ThoughtSpot redirects it to the SSO login, which refuses to be framed, so the frame shows an error and the console fills with CSP `frame-ancestors` violations. For a stored answer that window is the renderer's two conversation-service calls - 25-35 s on a loaded cluster.
+The placeholder iframe also carries a `srcdoc` ("Loading chart…"). `srcdoc` takes precedence over `src`, so the browser never loads the placeholder's ThoughtSpot URL itself - the renderer only reads it. The new SDK sets its own placeholder on frames that have no `srcdoc`, and you can change it with `loadingPlaceholderHtml`. With an older SDK, a frame without `srcdoc` loads ThoughtSpot unauthenticated until the swap: ThoughtSpot redirects it to the SSO login, which refuses to be framed, so the frame shows an error and the console fills with CSP `frame-ancestors` violations. For a stored answer that window is the renderer's two conversation-service calls - 25-35 s on a loaded cluster.
+
+### Let users edit charts
+
+Users can change a chart without leaving your app. For example, a sales manager asks for sales by region and gets five regions. They click **Edit**, filter out West and click **Done**. The chart now shows four regions, and it still does when they open the chat again.
+
+**What you need**
+
+- ThoughtSpot Cloud 26.12.0.cl or later, with answer editing turned on. Ask your ThoughtSpot contact to turn it on for you.
+- A Visual Embed SDK release that has `answerEditContainer`. Versions up to 1.55.2 do not have it.
+- The **Can use Spotter** privilege for every user who will edit.
+- MCP `api-version` `2026-12-30` or later, or `latest`. For the agent to see edits, the user also needs the privilege to download data.
+
+**1. Add an empty element for the editor.** In this example it is `#answer-editor-panel` in `client/index.html`, styled in `App.css`. It is outside the React root, so a re-render never touches the editor. Give `#answer-editor` a height, because the editor fills it.
+
+```html
+<div id="answer-editor-panel" hidden>
+  <button type="button" id="answer-editor-close" aria-label="Close the editor">&times;</button>
+  <div id="answer-editor"></div>
+</div>
+```
+
+**2. Give it to the renderer.** The SDK opens the editor in the element, takes it out when the user is done, and updates the chart after a save. Your app only shows and hides the panel.
+
+```js
+const panel = document.getElementById("answer-editor-panel");
+const editor = document.getElementById("answer-editor");
+
+startAutoMCPFrameRenderer({
+  frameParams: { height: "600px" },
+  answerEditContainer: editor,
+  onEditStart: () => { panel.hidden = false; },
+  onEditEnd: ({ status, error }) => {
+    panel.hidden = true;
+    if (status === "failed") console.error(error);
+  },
+});
+```
+
+**3. Let the user close it.** The editor has its own **Done** and **Discard**. A close button also helps when the editor shows an error or a sign-in page. Removing the editor from the element cancels the edit:
+
+```js
+document.getElementById("answer-editor-close").addEventListener("click", () => {
+  editor.replaceChildren();
+  panel.hidden = true;
+});
+```
+
+`onEditEnd` gets one of these statuses:
+
+| Status | Meaning |
+|--------|---------|
+| `saved` | The user clicked Done and the edit was saved. |
+| `unchanged` | The user clicked Done without changing anything. |
+| `discarded` | The user clicked Discard, or left with your close button. After the close button, it arrives on the next Edit click. |
+| `failed` | The editor could not open. The reason is in `error`. |
+
+Good to know:
+
+- **Edit inside the chart's own frame.** Leave out `answerEditContainer`. The editor needs room, so this suits large frames. `onEditEnd` then runs only after a save, and `onEditStart` does not run.
+- **Turn editing off.** Pass `hiddenActions: [Action.Edit]`.
+- **The agent is not told about an edit.** When it calls `get_data` again with the same `answer_id`, it gets the edited rows.
+- **Look the element up before any chat renders**, as `App.tsx` does. Chat messages can contain HTML, so a later lookup by id could match something inside a message.
 
 ### Visual embed customization
 
-ThoughtSpot embed styling is configured at the top of `client/src/App.tsx`. The same `customizations` must go to both `init()` and `startAutoMCPFrameRenderer()` - the renderer builds its own embeds, so styling passed only to `init()` does not reach the charts. `App.tsx` themes the charts through the renderer's view config (`embedViewConfig`) rather than `init()`: the renderer reads that object each time it builds a frame, so the header's light/dark toggle can change it (dark `--ts-var-*` variables for dark, none for light) and re-create the charts already on screen. `getAuthToken` fetches a fresh token from `/api/ts-token` on every call (see [step 2](#2-mint-thoughtspot-tokens-on-your-server)):
+ThoughtSpot embed styling is configured at the top of `client/src/App.tsx`. The same `customizations` must go to both `init()` and `startAutoMCPFrameRenderer()` - the renderer builds its own embeds, so styling passed only to `init()` does not reach the charts. `App.tsx` themes the charts through the renderer's view config (`embedViewConfig`) rather than `init()`: that way the header's light/dark toggle can change the theme (dark `--ts-var-*` variables for dark, none for light) and re-create the charts already on screen. The new SDK copies the view config once, when the renderer starts, but keeps the same `customizations` object. So change `style` inside that object, as `setEmbedTheme()` does. If you replace `customizations` with a new object, new charts keep the old theme. `getAuthToken` fetches a fresh token from `/api/ts-token` on every call (see [step 2](#2-mint-thoughtspot-tokens-on-your-server)):
 
 ```ts
 init({
@@ -721,6 +800,8 @@ init({
 | `list_orgs` / `switch_org` missing        | Expected — they are OAuth-only and hidden on `/token/*`                |
 | `ImportError: streamable_http_client`     | Old `mcp` package; `pip install -r requirements.txt` (needs `mcp>=2.1.1`) |
 | Charts never appear                       | Check the browser console for the Visual Embed SDK, and that `npm install` picked up `@thoughtspot/visual-embed-sdk@1.54.1` |
+| No Edit button on a chart                 | Check the list in [Let users edit charts](#let-users-edit-charts). If you pass `visibleActions`, it must include `Action.Edit` |
+| New charts keep the old theme after a theme change | Change `style` inside the `customizations` object instead of replacing the object (see [Visual embed customization](#visual-embed-customization)) |
 | Answers render twice                      | The model emitted its own `<iframe>` too — reinforce that rule in `SYSTEM_PROMPT` |
 | History sidebar missing                   | You are running `claude_agent_with_spotter3_mcp_server`; run `claude_agent_with_spotter3_mcp_server_and_chat_history` for history |
 | History empty after restart               | `CHAT_HISTORY_DB` points somewhere new, or the process cannot write to `server/` |
